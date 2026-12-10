@@ -11,7 +11,7 @@ test("account isolation, paged citations, abstention, moderation, version races,
   const directory = mkdtempSync(join(tmpdir(), "virallens-test-"));
   process.env.DATA_DIR = directory;
   const { createApi } = await import("../server/api");
-  const { loadPassages, closeStore } = await import("../server/store");
+  const { loadPassages, closeStore, userByEmail } = await import("../server/store");
   const app = express();
   let failEmbedding = false;
   let beforeAnswer: (() => Promise<void>) | undefined;
@@ -76,6 +76,9 @@ test("account isolation, paged citations, abstention, moderation, version races,
   assert.deepEqual(uploaded.data.stages.map((stage: { label: string }) => stage.label),
     ["Read the file", "Build the search index", "Ready to search"]);
   assert.equal((await request("/workspace", "GET", bob)).data.documents.length, 0);
+  assert.equal((await request(path + "/index", "GET", bob)).response.status, 404);
+  const index = await request(path + "/index", "GET", alice);
+  assert.deepEqual(index.data.pages.map((page: { page: number }) => page.page), [1, 2]);
   assert.equal((await request(path, "DELETE", bob)).response.status, 404);
   assert.equal((await request(path, "PUT", bob, file(250))).response.status, 404);
   assert.equal((await chat("Standard hotel", 0, bob, document.id)).response.status, 404);
@@ -87,6 +90,23 @@ test("account isolation, paged citations, abstention, moderation, version races,
   const initial = await chat(question, 1);
   assert.equal(initial.response.status, 200);
   assert.match(initial.data.claims[0].text, /USD 180/);
+  const ranking = initial.data.stages.find((stage: { label: string }) => stage.label === "Filter and rank");
+  assert.ok(ranking.passages.some((item: { page: number; keywords: string[] }) => item.page === 2 && item.keywords.includes("hotel")));
+  const summary = await chat("Summarize the key points", 1);
+  const summaryRank = summary.data.stages.find((stage: { label: string }) => stage.label === "Filter and rank");
+  assert.equal(new Set(summaryRank.passages.map((item: { page: number }) => item.page)).size, 2);
+  const { verify } = await import("../server/retrieval");
+  const scoped = await loadPassages((await userByEmail("alice@example.com"))!.id,
+    document.id, fixtureAI.embeddingModel, [1, 0]);
+  const table = scoped.find(item => item.page === 2)!;
+  const mixed = { status: "answered" as const, claims: [
+    { text: "There is a maximum per night.", evidence: [{ source: "S1", quote: "Maximum per night Standard hotel" }] },
+    { text: "An invented claim.", evidence: [{ source: "S1", quote: "Standard hotel USD 9999" }] },
+  ] };
+  const partial = verify(mixed, [table], true);
+  assert.equal(partial.omitted, 1);
+  assert.equal(partial.claims[0].citations[0].quote, "Maximum per night\nStandard hotel");
+  assert.match(verify(mixed, [table]).reason!, /did not match/);
   assert.equal(initial.data.claims[0].citations[0].page, 2);
   assert.match(initial.data.claims[0].citations[0].quote, /Standard hotel.*USD 180/);
   assert.equal((await chat("invented", 1)).data.status, "insufficient");
@@ -127,8 +147,8 @@ test("account isolation, paged citations, abstention, moderation, version races,
   assert.equal(current.data.stages.at(-1).label, "Verify and check the answer");
 
   assert.equal((await request(path, "DELETE", alice)).response.status, 200);
+  assert.equal((await request(path + "/index", "GET", alice)).response.status, 404);
   assert.equal((await chat(question, 3)).data.status, "insufficient");
-  const { userByEmail } = await import("../server/store");
   assert.deepEqual(await loadPassages((await userByEmail("alice@example.com"))!.id, undefined, fixtureAI.embeddingModel, [1, 0]), []);
   const unrelated = new FormData();
   unrelated.set("file", new Blob(["Employees may adopt a workplace plant."]), "Plant Policy.txt");

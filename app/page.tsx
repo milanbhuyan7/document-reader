@@ -2,15 +2,20 @@
 
 import {
   ArrowDown, ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight,
-  CircleHelp, FileText, FolderClosed, Layers3, LoaderCircle, LogOut, Menu,
+  CircleHelp, Database, FileText, FolderClosed, Layers3, LoaderCircle, LogOut, Menu,
   Plus, Quote, ScanLine, ShieldCheck, Sparkles, Trash2, UploadCloud, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Workflow } from "./workflow";
 import type { Stage } from "../shared/progress";
 import type { WorkspaceDocument } from "../server/store";
 
 type Citation = { source: string; quote: string; documentId: string; name: string; page: number; kind: string; version: number };
 type Answer = { status: "answered" | "insufficient"; message?: string; claims: { text: string; citations: Citation[] }[]; revision: number; stages: Stage[] };
+type DocumentIndex = {
+  document: WorkspaceDocument & { model: string };
+  pages: { page: number; count: number; excerpt: string }[];
+};
 type Exchange = { question: string; answer?: Answer };
 type Workspace = { documents: (WorkspaceDocument & { indexed: boolean })[]; revision: number; aiReady: boolean; canIndex: boolean; configurationHint?: string };
 
@@ -50,15 +55,31 @@ const json = (body: unknown): RequestInit => ({
 });
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
 
-function Steps({ stages, running = false, pipeline = false }: { stages: Stage[]; running?: boolean; pipeline?: boolean }) {
-  return <ol className={pipeline ? "steps rag-pipeline" : "steps"} aria-live={running ? "polite" : "off"}>
-    {stages.map((stage, index) => <li key={stage.label} aria-current={running && index === stages.length - 1 ? "step" : undefined}>
-      {pipeline && index > 0 && <ChevronRight className="pipeline-arrow" size={16} aria-hidden="true" />}
-      <span className="step-marker">{running && index === stages.length - 1
-        ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}</span>
-      <div><strong>{stage.label}</strong><p>{stage.detail}</p></div>
-    </li>)}
-  </ol>;
+function IndexContents({ data }: { data: DocumentIndex }) {
+  const counts = new Map(data.pages.map(page => [page.page, page]));
+  const skipped = Array.from({ length: data.document.pages }, (_, i) => i + 1).filter(page => !counts.has(page));
+  return <>
+    <p>{data.document.name} · Version {data.document.version}</p>
+    <Workflow stages={[
+      { kind: "input", label: "Document", detail: "The active file version for this index.", facts: [
+        { label: "File type", value: data.document.kind.toUpperCase() },
+        { label: "Pages", value: String(data.document.pages) },
+      ] },
+      { kind: "extract", label: "Extracted pages", detail: "Search uses pages with selectable text.", facts: [
+        { label: "Pages indexed", value: `${data.pages.length} of ${data.document.pages}` },
+        { label: "Skipped pages", value: skipped.join(", ") || "None" },
+      ] },
+      { kind: "index", label: "Search index", detail: "PostgreSQL stores the passages and their embeddings.", facts: [
+        { label: "Embedding model", value: data.document.model },
+        { label: "Passages", value: String(data.pages.reduce((sum, item) => sum + item.count, 0)) },
+      ] },
+    ]} />
+    <h3 className="index-pages-title">Indexed pages</h3>
+    {data.pages.map(item => <details className="workflow-passage" key={item.page}>
+      <summary>Page {item.page} · {item.count} {item.count === 1 ? "passage" : "passages"}</summary>
+      <p>Beginning of the first indexed passage</p><pre>{item.excerpt}</pre>
+    </details>)}
+  </>;
 }
 
 function Brand() {
@@ -133,6 +154,7 @@ export default function Home() {
   const [activeStages, setActiveStages] = useState<Stage[]>([]);
   const [uploadReport, setUploadReport] = useState<{ name: string; stages: Stage[] }>();
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
+  const [indexView, setIndexView] = useState<{ id: string; data?: DocumentIndex; error?: string }>();
   const [source, setSource] = useState<Citation>();
   const [deleting, setDeleting] = useState<WorkspaceDocument>();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -158,7 +180,7 @@ export default function Home() {
     });
   }, []);
 
-  const clearChat = useCallback(() => { setExchanges([]); setSource(undefined); }, []);
+  const clearChat = useCallback(() => { setExchanges([]); setSource(undefined); setIndexView(undefined); }, []);
 
   const refresh = useCallback(async () => {
     const result = await workspaceApi<Workspace>("/workspace");
@@ -195,6 +217,7 @@ export default function Home() {
     function escape(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setSource(undefined);
+        setIndexView(undefined);
         setDeleting(undefined);
         setMobileOpen(false);
       }
@@ -216,6 +239,16 @@ export default function Home() {
     if (operation.current) return;
     replacing.current = id;
     fileInput.current?.click();
+  }
+
+  async function openIndex(id: string) {
+    setIndexView({ id });
+    try {
+      const data = await workspaceApi<DocumentIndex>(`/documents/${id}/index`);
+      setIndexView(current => current?.id === id ? { id, data } : current);
+    } catch (error) {
+      setIndexView(current => current?.id === id ? { id, error: errorMessage(error) } : current);
+    }
   }
 
   function watchProgress(first: Stage) {
@@ -386,6 +419,7 @@ export default function Home() {
           <FolderClosed size={17} className="breadcrumb-icon" /><span className="breadcrumb-label">Workspace</span><ChevronRight size={14} /><strong>{document?.name || "All documents"}</strong>
         </div>
         {document ? <div className="document-actions">
+          <button className="secondary" aria-label="View document index" onClick={() => void openIndex(document.id)}><Database size={15} /><span>Index</span></button>
           <button className="secondary" disabled={Boolean(busy) || !workspace?.canIndex} onClick={() => uploadPicker(document.id)}><UploadCloud size={15} /><span>Replace</span></button>
           <button className="icon-button danger" title="Delete document" aria-label="Delete document" disabled={Boolean(busy)} onClick={() => setDeleting(document)}><Trash2 size={17} /></button>
         </div> : <div className="status-pill"><span />{files.length ? files.length + (files.length === 1 ? " document" : " documents") : "Private library"}</div>}
@@ -410,13 +444,14 @@ export default function Home() {
                 <span className="reply-icon"><Sparkles size={16} /></span>
                 <div className="reply">
                   <strong className="reply-name">ViralLens</strong>
+                  {answer?.status === "answered" && answer.message && <p className="source-meta">{answer.message}</p>}
                   {answer?.status === "answered" ? answer.claims.map((claim, i) => <div className="claim" key={i}>
                     <p>{claim.text}</p>
                     <div className="citations">{claim.citations.map((citation, citeIndex) => <button key={citeIndex} onClick={() => setSource(citation)}><Quote size={13} /><span>{citation.name}{citation.kind === "pdf" ? ` · p. ${citation.page}` : ""}</span><ChevronDown size={13} /></button>)}</div>
-                  </div>) : answer ? <p>{answer.message}</p> : <Steps stages={activeStages} running pipeline />}
+                  </div>) : answer ? <p>{answer.message}</p> : <Workflow stages={activeStages} running />}
                   {answer && <details className="process-details" open={index === exchanges.length - 1}>
                     <summary>{answer.status === "answered" ? "How this answer was made" : "Why no answer was shown"}</summary>
-                    <Steps stages={answer.stages} pipeline />
+                    <Workflow stages={answer.stages} />
                   </details>}
                 </div>
               </div>
@@ -434,12 +469,12 @@ export default function Home() {
             </div>}
             {busy && busy !== "Finding evidence…" && (activeStages.length
               ? <section className="process-details upload-process" aria-label="Upload progress">
-                <strong>{busy}</strong><Steps stages={activeStages} running />
+                <strong>{busy}</strong><Workflow stages={activeStages} running />
               </section>
               : <div className="notice" role="status"><LoaderCircle size={16} className="spin" />{busy}</div>)}
             {!busy && uploadReport && <details className="process-details upload-process">
               <summary>How {uploadReport.name} was indexed</summary>
-              <Steps stages={uploadReport.stages} />
+              <Workflow stages={uploadReport.stages} />
             </details>}
             <form className="composer" onSubmit={event => { event.preventDefault(); void ask(question); }}>
               <textarea ref={composer} aria-label="Ask a question" placeholder="Ask a question about your documents…" rows={1} maxLength={1200} disabled={!canAsk} value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={event => {
@@ -453,6 +488,14 @@ export default function Home() {
       </section>
     </main>
 
+    {indexView && <div className="dialog-overlay" onClick={() => setIndexView(undefined)}>
+      <section role="dialog" aria-modal="true" aria-label="Document index" className="dialog index-dialog" onClick={event => event.stopPropagation()}>
+        <div className="dialog-top"><span className="reply-icon"><Database size={18} /></span><button autoFocus className="icon-button" aria-label="Close index" onClick={() => setIndexView(undefined)}><X size={20} /></button></div>
+        <h2>Document index</h2>
+        {indexView.error ? <p role="alert">{indexView.error}</p> : indexView.data
+          ? <IndexContents data={indexView.data} /> : <p role="status">Loading indexed pages…</p>}
+      </section>
+    </div>}
     {source && <div className="dialog-overlay" onClick={() => setSource(undefined)}>
       <section role="dialog" aria-modal="true" aria-label="Source excerpt" className="dialog" onClick={event => event.stopPropagation()}>
         <div className="dialog-top"><span className="reply-icon"><Quote size={18} /></span><button autoFocus className="icon-button" aria-label="Close source" onClick={() => setSource(undefined)}><X size={20} /></button></div>

@@ -192,3 +192,27 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   .rag-pipeline { grid-auto-flow: row; grid-auto-columns: auto; gap: 13px; }
   .pipeline-arrow { top: -15px; left: 13px; transform: rotate(90deg); }
 }
+
+.workflow { margin-top: 8px; min-width: 0; }
+.workflow-canvas { display: flex; gap: 27px; overflow-x: auto; margin: 0; padding: 13px 10px; list-style: none; border: 1px solid #dde3d9; border-radius: 10px; background: radial-gradient(circle, #d0d8cd 1px, transparent 1px) 0 0 / 12px 12px, #f5f7f2; }
+.workflow-canvas li { position: relative; flex: 0 0 92px; }
+.workflow-edge { position: absolute; display: flex; align-items: center; top: 25px; right: 100%; width: 27px; color: #64806d; }
+.workflow-edge::before { content: ""; flex: 1; border-top: 1px solid currentColor; }
+.workflow-node { position: relative; display: grid; justify-items: center; align-content: start; gap: 6px; min-height: 84px; width: 100%; padding: 8px 5px; background: white; border: 1px solid #c6d5c8; border-radius: 8px; color: #234130; font-size: 11px; font-weight: 650; line-height: 1.25; text-align: center; }
+.workflow-node:hover, .workflow-node[aria-pressed="true"] { border-color: #327352; background: #e9f2e7; }
+.workflow-node[data-kind="stop"] { color: #7b3c25; border-color: #d9b9a7; background: #fff5ed; }
+.workflow-icon { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: #edf3eb; }
+.workflow-node[data-kind="stop"] .workflow-icon { background: #f6e5d9; }
+.workflow-status { position: absolute; top: -4px; right: -6px; padding: 1px; background: white; border-radius: 100%; }
+.workflow-inspector { margin-top: 7px; padding: 9px 11px; border: 1px solid #dce5d9; border-radius: 8px; background: #fff; color: #25342b; }
+.workflow-inspector > p, .workflow-passage > p { font-size: 12px; line-height: 1.45; margin: 3px 0 6px; color: var(--muted); }
+.workflow-facts { display: flex; flex-wrap: wrap; gap: 7px; margin: 6px 0; }
+.workflow-facts > div { padding: 4px 7px; border-radius: 5px; background: #f1f4ef; max-width: 100%; }
+.workflow-facts dt, .workflow-facts dd { font-size: 11px; margin: 0; overflow-wrap: anywhere; }
+.workflow-facts dt { color: var(--muted); }
+.workflow-facts dd { font-weight: 600; }
+.workflow-passage { margin-top: 5px; padding: 6px 8px; border: 1px solid #dce3d9; border-radius: 6px; }
+.workflow-passage summary { cursor: pointer; overflow-wrap: anywhere; color: #234130; font-size: 12px; }
+.workflow-passage pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12px; background: #f4f6f3; padding: 8px; border-radius: 6px; }
+.index-dialog { width: min(100%, 650px); }
+.index-pages-title { font-size: 13px; margin: 14px 0 5px; }

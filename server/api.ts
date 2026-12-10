@@ -8,9 +8,9 @@ import { type AI } from "./ai";
 import { authRoutes, requireUser } from "./auth";
 import { extract } from "./documents";
 import { HttpError } from "./errors";
-import { retrieve, verify } from "./retrieval";
+import { isOverview, retrieve, verify } from "./retrieval";
 import {
-  countOtherPassages, countSearchPassages, deleteDocument, findDocument, loadPassages, revision,
+  countOtherPassages, countSearchPassages, deleteDocument, documentIndex, findDocument, loadPassages, revision,
   saveDocument, workspaceSnapshot,
 } from "./store";
 
@@ -45,17 +45,17 @@ export function createApi(ai: AI) {
   const router = express.Router();
   const indexing = new Set<string>();
   const querying = new Set<string>();
-  const progress = new Map<string, { owner: string; stages: Stage[] }>();
+  const progress = new Map<string, { snapshot?: number; stages: Stage[] }>();
 
-  function track(req: Request, owner: string) {
+  function track(req: Request, owner: string, snapshot?: number) {
     const operation = idSchema.safeParse(req.get("X-Operation-ID"));
     const stages: Stage[] = [];
     const key = operation.success ? owner + "/" + operation.data : undefined;
-    const record = { owner, stages };
+    const record = { snapshot, stages };
     if (key) progress.set(key, record);
     return {
       stages,
-      add(label: string, detail: string) { stages.push({ label, detail }); },
+      add(label: string, detail: string, info?: Omit<Stage, "label" | "detail">) { stages.push({ label, detail, ...info }); },
       close() { if (key && progress.get(key) === record) progress.delete(key); },
     };
   }
@@ -81,7 +81,15 @@ export function createApi(ai: AI) {
   router.get("/progress/:id", async (req, res) => {
     const { id: owner } = await requireUser(req);
     const operation = progress.get(owner + "/" + idSchema.parse(req.params.id));
-    res.json({ stages: operation?.stages ?? [] });
+    const current = operation && (operation.snapshot === undefined || await revision(owner) === operation.snapshot);
+    res.json({ stages: current ? operation.stages : [] });
+  });
+
+  router.get("/documents/:id/index", async (req, res) => {
+    const { id: owner } = await requireUser(req);
+    const index = await documentIndex(owner, idSchema.parse(req.params.id));
+    if (!index) throw new HttpError(404, "Document not found.");
+    res.json(index);
   });
 
   async function upload(req: Request, documentId?: string) {
@@ -98,12 +106,21 @@ export function createApi(ai: AI) {
       if (!previous && (await workspaceSnapshot(owner, ai.embeddingModel)).documents.length >= 30) {
         throw new HttpError(413, "This workspace allows up to 30 documents.");
       }
-      flow.add("Read the file", "Extract selectable text and preserve PDF page numbers.");
+      flow.add("Read the file", "Extract selectable text and preserve PDF page numbers.", { kind: "extract" });
       const { passages, ...parsed } = await extract(req.file);
       if (await countOtherPassages(owner, id) + passages.length > 2500) {
         throw new HttpError(413, "This workspace has reached its indexing limit. Remove a document to free space.");
       }
-      flow.add("Build the search index", `Split the text into ${passages.length} passages and embed them using ${ai.embeddingLabel ?? "the configured embedding model"}.`);
+      const indexedPages = new Set(passages.map(passage => passage.page));
+      const skippedPages = Array.from({ length: parsed.pages }, (_, i) => i + 1).filter(page => !indexedPages.has(page));
+      flow.add("Build the search index", `Split the extracted text into ${passages.length} passages and create embeddings.`, {
+        kind: "index",
+        facts: [
+          { label: "Embedding model", value: ai.embeddingLabel ?? ai.embeddingModel },
+          { label: "Pages indexed", value: `${indexedPages.size} of ${parsed.pages}` },
+          { label: "Skipped pages", value: skippedPages.join(", ") || "None" },
+        ],
+      });
       const vectors = await ai.embed(passages.map(passage => passage.text));
       const document = {
         ...parsed, id, version: (previous?.version ?? 0) + 1, updatedAt: new Date().toISOString(),
@@ -115,7 +132,13 @@ export function createApi(ai: AI) {
       );
       flow.add("Ready to search", previous
         ? `Version ${document.version} is active. The earlier version’s passages and embeddings were removed.`
-        : `${passages.length} passages are searchable in your library.`);
+        : `${passages.length} passages are searchable in your library.`, {
+        kind: "index", facts: [
+          { label: "Storage", value: "PostgreSQL · pgvector" },
+          { label: "Vector dimensions", value: String(vectors[0]?.length ?? 0) },
+          { label: "Active version", value: String(document.version) },
+        ],
+      });
       return { document, revision: currentRevision, stages: flow.stages };
     } finally {
       flow.close();
@@ -149,9 +172,9 @@ export function createApi(ai: AI) {
     await checkRevision();
     if (documentId && !await findDocument(id, documentId)) throw new HttpError(404, "Document not found.");
     if (querying.has(id) || querying.size >= 12) throw new HttpError(429, "Chat is busy. Try again shortly.");
-    const flow = track(req, id);
+    const flow = track(req, id, snapshot);
     const abstain = (detail: string) => {
-      flow.add("Withhold the answer", detail);
+      flow.add("Withhold the answer", detail, { kind: "stop" });
       return res.json({
         status: "insufficient", message: "I couldn’t find enough evidence in the current sources to answer that.",
         claims: [], revision: snapshot, stages: flow.stages,
@@ -164,31 +187,48 @@ export function createApi(ai: AI) {
       if (!count) return abstain("There were no indexed passages in the selected scope.");
       if (!ai.enabled) throw new HttpError(503, ai.configurationHint ?? "Set the provider API key on the server.");
 
-      flow.add("Check the question", "Run the question through the configured safety check.");
+      flow.add("Check the question", "Run the question through the configured safety check.", { kind: "verify" });
       if (await ai.flagged(question)) throw new HttpError(422, "This question was flagged by the safety check.");
       await checkRevision();
       const query = history.length ? question + "\nPrevious question: " + history.at(-1)?.question : question;
-      flow.add("Search for evidence", `Compare the question with ${count} indexed passages in ${documentId ? "the selected document" : "your library"} using keyword scoring and PostgreSQL pgvector similarity.`);
+      flow.add("Search for evidence", `Compare the question with ${count} indexed passages in ${documentId ? "the selected document" : "your library"} using keyword scoring and PostgreSQL pgvector similarity.`, {
+        kind: "search", facts: [{ label: "Passages in scope", value: String(count) }],
+      });
       const [vector] = await ai.embed([query]);
       await checkRevision();
-      const matches = retrieve(await loadPassages(id, documentId, ai.embeddingModel, vector), query);
+      const ranked = retrieve(await loadPassages(id, documentId, ai.embeddingModel, vector), query, question);
+      const matches = ranked.map(item => item.passage);
       await checkRevision();
+      const passages = ranked.map(({ passage, semantic, keywords, selection }, i) => ({
+        source: `S${i + 1}`, name: passage.name, page: passage.page,
+        excerpt: passage.text.slice(0, 1100), similarity: semantic, keywords, selection,
+      }));
+      flow.add("Filter and rank", "Combine semantic similarity with matching keywords. Sparse results can include nearby context. Overview questions sample distinct pages.", {
+        kind: "search", facts: [
+          { label: "Selected", value: String(matches.length) },
+          { label: "Left out", value: String(count - matches.length) },
+        ], passages,
+      });
       if (!matches.length) return abstain("Search returned no matching passages.");
       const matchedDocuments = new Set(matches.map(match => match.documentId)).size;
-      flow.add("Draft from sources", `Send ${matches.length} matching passages from ${matchedDocuments} document(s) to ${ai.provider ?? "the answer model"} with the question.`);
+      flow.add("Draft from sources", `Send ${matches.length} matching passages from ${matchedDocuments} document(s) to ${ai.provider ?? "the answer model"} with the question.`, { kind: "model", facts: [{ label: "Provider", value: ai.provider ?? "Configured provider" }] });
       const draft = await ai.answer(question, history, matches.map((passage, i) => ({
         source: `S${i + 1}`, document: passage.name, page: passage.page, text: passage.text,
       })));
       await checkRevision();
-      const claims = verify(draft, matches);
-      if (!claims.length) return abstain("The model did not supply an answer with verifiable quotes.");
+      const overview = isOverview(question);
+      const { claims, reason, omitted } = verify(draft, matches, overview);
+      if (reason) return abstain(reason);
       const citationCount = claims.reduce((count, claim) => count + claim.citations.length, 0);
-      flow.add("Verify and check the answer", `Matched ${citationCount} quoted excerpt(s) against the retrieved text. Run the generated answer through moderation.`);
+      flow.add("Verify and check the answer", `Matched ${citationCount} quoted excerpt(s) against the retrieved text. Run the generated answer through moderation.`, { kind: "verify", facts: [{ label: "Verified quotes", value: String(citationCount) }, { label: "Claims omitted", value: String(omitted) }] });
       if (await ai.flagged(claims.map(claim => claim.text).join("\n"))) {
         throw new HttpError(422, "The generated answer was flagged by the safety check.");
       }
       await checkRevision();
-      return res.json({ status: "answered", claims, revision: snapshot, stages: flow.stages });
+      const message = overview
+        ? `Based on ${new Set(matches.map(match => match.documentId + ":" + match.page)).size} retrieved source pages.${omitted ? ` ${omitted} draft point(s) omitted because their citations could not be verified.` : ""}`
+        : undefined;
+      return res.json({ status: "answered", message, claims, revision: snapshot, stages: flow.stages });
     } finally {
       flow.close();
       querying.delete(id);

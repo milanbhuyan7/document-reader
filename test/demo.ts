@@ -67,7 +67,9 @@ try {
   await ask("What is the standard hotel cap?");
   await page.getByText("The maximum for a standard hotel is USD 180 per night.").waitFor();
   await page.getByText("How this answer was made").waitFor();
-  await page.getByText("Verify and check the answer").waitFor();
+  await page.getByRole("button", { name: "Filter and rank" }).click();
+  await page.getByText("S1 · Atlas Travel Policy.pdf · Page 2").click();
+  await page.locator(".workflow-passage[open]").getByText("Matched keywords", { exact: true }).waitFor();
   await caption("See how search, generation, and quote checks produced this answer.", 3300);
   await page.getByRole("button", { name: /Atlas Travel Policy.pdf · p. 2/ }).click();
   await page.getByRole("dialog", { name: "Source excerpt" }).waitFor();
@@ -80,6 +82,11 @@ try {
   await caption("A question without supporting evidence gets an abstention.", 3000);
 
   await page.getByRole("button", { name: /Atlas Travel Policy.pdf PDF/ }).click();
+  await page.getByRole("button", { name: "View document index" }).click();
+  const index = page.getByRole("dialog", { name: "Document index" });
+  await index.getByText(/Page 2 · 1 passage/).click();
+  await index.getByText(/Standard hotel.*USD 180/).waitFor();
+  await page.getByRole("button", { name: "Close index" }).click();
   const replacement = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Replace" }).click();
   await (await replacement).setFiles(file(210));
@@ -119,6 +126,9 @@ try {
     document.body.append(defense);
   });
   await page.waitForTimeout(9000);
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
 } finally {
   const video = page.video();
   await context.close();
@@ -132,5 +142,5 @@ try {
   process.exitCode ??= 0;
 }
 
-console.log("Browser demo verified and saved to", output);
-process.exit(0);
+if (!process.exitCode) console.log("Browser demo verified and saved to", output);
+process.exit(process.exitCode ?? 0);

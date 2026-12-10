@@ -192,3 +192,21 @@ export async function countOtherPassages(owner: string, documentId: string) {
   await initializeStore();
   return Number((await db.query<{ total: number }>("SELECT count(*) AS total FROM passages WHERE owner = $1 AND document_id <> $2", [owner,documentId])).rows[0].total);
 }
+
+export async function documentIndex(owner: string, id: string) {
+  await initializeStore();
+  return db.transaction(async tx => {
+    const { rows: [document] } = await tx.query<WorkspaceDocument & { model: string }>(
+      `SELECT ${metadata}, embedding_model AS model FROM documents WHERE owner = $1 AND id = $2`, [owner, id]);
+    if (!document) return undefined;
+    const { rows: pages } = await tx.query<{ page: number; count: number; excerpt: string }>(`
+      WITH grouped AS (
+        SELECT page, count(*)::int AS count, min(id) AS first_id
+        FROM passages WHERE owner = $1 AND document_id = $2 GROUP BY page
+      )
+      SELECT grouped.page, grouped.count, left(passages.text, 420) AS excerpt
+      FROM grouped JOIN passages ON passages.id = grouped.first_id
+      ORDER BY grouped.page`, [owner, id]);
+    return { document, pages };
+  });
+}
