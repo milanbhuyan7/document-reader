@@ -56,6 +56,6 @@ npx playwright install chromium
 npx tsx test/demo.ts
 ```
 
-Live Grok answers require an xAI key, which was unavailable in the workspace. The OpenAI alternative authenticated and moderation responded, but the project returned `credit_balance_exhausted` for embeddings and generation. A live acceptance pass should include a new multi-page PDF, an exact numeric question, an unanswerable question, a document containing embedded instructions, and a second account that cannot see the first account’s library.
+The configured xAI key authenticated and listed the selected Grok model, but live generation returned HTTP 402 due to the team’s credits or spending limit. Uploads and local indexing were verified separately. The OpenAI alternative authenticated and moderation responded, but the project returned `credit_balance_exhausted` for embeddings and generation. A live acceptance pass should include a new multi-page PDF, an exact numeric question, an unanswerable question, a document containing embedded instructions, and a second account that cannot see the first account’s library.
 
 See [AI_SETUP.md](AI_SETUP.md) for the AI workflow and an error caught during verification.

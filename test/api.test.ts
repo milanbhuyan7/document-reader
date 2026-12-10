@@ -17,6 +17,11 @@ test("account isolation, paged citations, abstention, moderation, version races,
   let beforeAnswer: (() => Promise<void>) | undefined;
   app.use("/api", createApi({
     ...fixtureAI,
+    provider: "Grok",
+    async flagged(input) {
+      if (input === "test billing error") throw Object.assign(new Error("Internal provider details"), { status: 402 });
+      return fixtureAI.flagged(input);
+    },
     async embed(input) {
       if (failEmbedding) throw new Error("Embedding failed");
       return fixtureAI.embed(input);
@@ -87,6 +92,10 @@ test("account isolation, paged citations, abstention, moderation, version races,
   assert.equal((await chat("invented", 1)).data.status, "insufficient");
   assert.equal((await chat("How many guests are allowed in each room?", 1)).data.status, "insufficient");
   assert.equal((await chat("test moderation flag", 1)).response.status, 422);
+  const billing = await chat("test billing error", 1);
+  assert.equal(billing.response.status, 503);
+  assert.match(billing.data.error, /Grok billing blocked/);
+  assert.doesNotMatch(billing.data.error, /Internal provider details/);
   assert.equal((await chat("moderated output standard hotel", 1)).response.status, 422);
 
   failEmbedding = true;

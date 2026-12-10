@@ -205,6 +205,11 @@ export function createApi(ai: AI) {
     if (error.status === 413 || error.type === "entity.parse.failed") {
       return res.status(error.status).json({ error: "Invalid or oversized request body." });
     }
+    if (error.status === 402) {
+      return res.status(503).json({
+        error: `${ai.provider ?? "The AI provider"} billing blocked the request. Add API credits or raise the project’s spending limit, then retry.`,
+      });
+    }
     if (error.code === "credit_balance_exhausted" || error.code === "insufficient_quota") {
       return res.status(503).json({ error: `${ai.provider ?? "The AI provider"} is out of API credits. Add credits to the configured project, then retry.` });
     }
