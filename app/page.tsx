@@ -1,0 +1,382 @@
+"use client";
+
+import {
+  ArrowDown, ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight,
+  CircleHelp, FileText, FolderClosed, Layers3, LoaderCircle, LogOut, Menu,
+  Plus, Quote, ScanLine, ShieldCheck, Sparkles, Trash2, UploadCloud, X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import type { WorkspaceDocument } from "../server/store";
+
+type Citation = { source: string; quote: string; documentId: string; name: string; page: number; kind: string; version: number };
+type Answer = { status: "answered" | "insufficient"; message?: string; claims: { text: string; citations: Citation[] }[]; revision: number };
+type Exchange = { question: string; answer?: Answer };
+type Workspace = { documents: WorkspaceDocument[]; revision: number; aiReady: boolean };
+
+class RequestError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch("/api" + path, { cache: "no-store", ...options });
+  if (response.status === 204) return undefined as T;
+  const data = await response.json();
+  if (!response.ok) throw new RequestError(response.status, data.error || "The request could not be completed.");
+  return data as T;
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
+
+function Brand() {
+  return <div className="brand"><span className="brand-mark"><ScanLine size={20} /></span><span>Viral<span className="brand-accent">Lens</span></span></div>;
+}
+
+function Auth({ signedIn }: { signedIn: (email: string) => void }) {
+  const [mode, setMode] = useState<"signup" | "login">("signup");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const signup = mode === "signup";
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    setPending(true);
+    setError("");
+    try {
+      const result = await api<{ email: string }>("/auth/" + mode, json({
+        email: fields.get("email"), password: fields.get("password"),
+      }));
+      signedIn(result.email);
+    } catch (error) {
+      setError(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <main className="auth-shell">
+    <div className="auth-top"><Brand /></div>
+    <div className="auth-grid">
+      <section className="auth-intro">
+        <div className="auth-visual" aria-hidden="true">
+          <div className="visual-lines" />
+          <div className="visual-document"><FileText size={29} /><i /><i /><i /><i /></div>
+          <div className="visual-answer"><Quote size={16} /><i /><i /><span><Check size={11} /> Source verified</span></div>
+        </div>
+        <h1>Talk to your<br />documents<span>.</span></h1>
+        <p>Find answers in your files and trace them back to the passage that supports them.</p>
+      </section>
+      <section className="auth-card">
+        <div className="auth-icon"><ShieldCheck size={23} /></div>
+        <h2>{signup ? "Create your workspace" : "Welcome back"}</h2>
+        <p>{signup ? "Your library is scoped to your account. OpenAI processes document text to power search and answers." : "Sign in to open your document library."}</p>
+        <form onSubmit={submit}>
+          <label>Email address<input aria-label="Email address" name="email" type="email" placeholder="you@example.com" required autoComplete="email" maxLength={254} /></label>
+          <label>Password<input aria-label="Password" name="password" type="password" placeholder="At least 10 characters" required minLength={10} maxLength={128} autoComplete={signup ? "new-password" : "current-password"} /></label>
+          {error && <p className="notice error" role="alert">{error}</p>}
+          <button type="submit" className="primary auth-submit" disabled={pending}>
+            {signup ? "Create account" : "Sign in"}{pending ? <LoaderCircle className="spin" size={18} /> : <ArrowRight size={18} />}
+          </button>
+        </form>
+        <div className="auth-switch">{signup ? "Already have an account?" : "New to ViralLens?"}{" "}
+          <button disabled={pending} onClick={() => { setMode(signup ? "login" : "signup"); setError(""); }}>{signup ? "Sign in" : "Create an account"}</button>
+        </div>
+      </section>
+    </div>
+  </main>;
+}
+
+const suggestions = ["Summarize the key points", "What dates or deadlines are mentioned?", "What requirements should I know about?"];
+
+export default function Home() {
+  const [email, setEmail] = useState<string | null | undefined>(undefined);
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [selected, setSelected] = useState<string>();
+  const [exchanges, setExchanges] = useState<Exchange[]>([]);
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState("");
+  const [notice, setNotice] = useState<{ text: string; error: boolean }>();
+  const [source, setSource] = useState<Citation>();
+  const [deleting, setDeleting] = useState<WorkspaceDocument>();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const bottom = useRef<HTMLDivElement>(null);
+  const revision = useRef(-1);
+  const replacing = useRef<string | undefined>(undefined);
+  const operation = useRef(false);
+  const currentAccount = useRef<string | null | undefined>(undefined);
+  currentAccount.current = email;
+
+  const workspaceApi = useCallback(<T,>(path: string, options?: RequestInit) => {
+    const headers = new Headers(options?.headers);
+    if (email) headers.set("X-Workspace-Account", email);
+    return api<T>(path, { ...options, headers });
+  }, [email]);
+
+  useEffect(() => {
+    api<{ email: string }>("/auth/session").then(result => setEmail(result.email)).catch(() => setEmail(null));
+  }, []);
+
+  const clearChat = useCallback(() => { setExchanges([]); setSource(undefined); }, []);
+
+  const refresh = useCallback(async () => {
+    const result = await workspaceApi<Workspace>("/workspace");
+    if (currentAccount.current !== email) return;
+    if (result.revision < revision.current) return;
+    if (result.revision !== revision.current) clearChat();
+    revision.current = result.revision;
+    setWorkspace(result);
+    setSelected(current => result.documents.some(doc => doc.id === current) ? current : undefined);
+  }, [clearChat, email, workspaceApi]);
+
+  useEffect(() => {
+    if (!email) return;
+    const reload = () => refresh().catch(error => {
+      if (currentAccount.current !== email) return;
+      if (error instanceof RequestError && error.status === 401) {
+        revision.current = -1; clearChat(); setWorkspace(null); setSelected(undefined); setQuestion(""); setNotice(undefined); setEmail(null);
+      } else {
+        setNotice({ text: errorMessage(error), error: true });
+      }
+    });
+    void reload();
+    const interval = window.setInterval(reload, 5000);
+    window.addEventListener("focus", reload);
+    return () => { window.clearInterval(interval); window.removeEventListener("focus", reload); };
+  }, [email, refresh, clearChat]);
+
+  useEffect(() => { bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [exchanges]);
+
+  useEffect(() => {
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setSource(undefined);
+        setDeleting(undefined);
+        setMobileOpen(false);
+      }
+    }
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, []);
+
+  function choose(id?: string) {
+    if (operation.current) return;
+    setSelected(id);
+    setQuestion("");
+    setNotice(undefined);
+    clearChat();
+    setMobileOpen(false);
+  }
+
+  function uploadPicker(id?: string) {
+    if (operation.current) return;
+    replacing.current = id;
+    fileInput.current?.click();
+  }
+
+  async function upload(file?: File) {
+    if (!file || operation.current) return;
+    const target = replacing.current;
+    operation.current = true;
+    setBusy(target ? "Replacing document…" : "Reading and indexing…");
+    setNotice(undefined);
+    try {
+      const body = new FormData();
+      body.set("file", file);
+      const { document, revision: current } = await workspaceApi<{ document: WorkspaceDocument; revision: number }>(
+        target ? "/documents/" + target : "/documents", { method: target ? "PUT" : "POST", body },
+      );
+      clearChat();
+      revision.current = Math.max(revision.current, current);
+      setMobileOpen(false);
+      await refresh();
+      const skipped = document.skipped ? ` ${document.skipped} page(s) without selectable text were skipped.` : "";
+      setNotice({ text: (target ? "Current version replaced." : "Document added to your library.") + skipped, error: false });
+    } catch (error) {
+      setNotice({ text: errorMessage(error), error: true });
+    } finally {
+      setBusy(""); operation.current = false;
+    }
+  }
+
+  async function remove(document: WorkspaceDocument) {
+    if (operation.current) return;
+    operation.current = true;
+    setDeleting(undefined);
+    setBusy("Deleting document…");
+    setNotice(undefined);
+    try {
+      const result = await workspaceApi<{ revision: number }>("/documents/" + document.id, { method: "DELETE" });
+      clearChat();
+      revision.current = Math.max(revision.current, result.revision);
+      await refresh();
+      setNotice({ text: "Document and its indexed passages deleted.", error: false });
+    } catch (error) {
+      setNotice({ text: errorMessage(error), error: true });
+    } finally {
+      setBusy(""); operation.current = false;
+    }
+  }
+
+  async function ask(value: string) {
+    const query = value.trim();
+    if (!query || operation.current || !workspace?.aiReady || !workspace.documents.length) return;
+    operation.current = true;
+    const expectedRevision = revision.current;
+    setBusy("Finding evidence…");
+    setNotice(undefined);
+    setQuestion("");
+    const history = exchanges.filter(exchange => exchange.answer).slice(-3).map(exchange => ({
+      question: exchange.question,
+      answer: exchange.answer?.claims.map(claim => claim.text).join("\n").slice(0, 1800) || "",
+    }));
+    setExchanges(previous => [...previous, { question: query }]);
+    try {
+      const answer = await workspaceApi<Answer>("/chat", json({ question: query, documentId: selected, expectedRevision, history }));
+      if (answer.revision === revision.current) {
+        setExchanges(previous => [...previous.slice(0, -1), { question: query, answer }]);
+      }
+    } catch (error) {
+      if (expectedRevision === revision.current) {
+        setExchanges(previous => previous.slice(0, -1));
+        setQuestion(query);
+      }
+      setNotice({ text: errorMessage(error), error: true });
+      if (error instanceof RequestError && error.status === 409) await refresh().catch(() => {});
+    } finally {
+      operation.current = false; setBusy(""); composer.current?.focus();
+    }
+  }
+
+  async function logout() {
+    if (operation.current) return;
+    operation.current = true;
+    try {
+      await api("/auth/logout", { method: "POST" });
+      revision.current = -1;
+      setWorkspace(null); setEmail(null); setSelected(undefined); setQuestion(""); setNotice(undefined); clearChat();
+    } catch (error) {
+      setNotice({ text: errorMessage(error), error: true });
+    } finally {
+      operation.current = false;
+    }
+  }
+
+  if (email === undefined) return <main className="loading"><Brand /><LoaderCircle size={18} className="spin" aria-label="Loading workspace" /></main>;
+  if (!email) return <Auth signedIn={setEmail} />;
+
+  const files = workspace?.documents ?? [];
+  const document = files.find(item => item.id === selected);
+  const canAsk = Boolean(workspace?.aiReady && files.length);
+  return <div className="workspace">
+    <input ref={fileInput} type="file" accept=".pdf,.txt,.md,.csv" hidden onChange={event => {
+      const file = event.target.files?.[0]; event.target.value = ""; void upload(file);
+    }} />
+    {mobileOpen && <button className="mobile-overlay" aria-label="Close library" onClick={() => setMobileOpen(false)} />}
+    <aside aria-label="Document library" className={`sidebar ${mobileOpen ? "mobile-open" : ""}`}>
+      <div className="sidebar-brand"><Brand /><button className="icon-button mobile-only" aria-label="Close library" onClick={() => setMobileOpen(false)}><X size={19} /></button></div>
+      <div className="library">
+        <div className="library-label"><span>LIBRARY</span><span>{files.length}</span></div>
+        <button className="primary upload" onClick={() => uploadPicker()} disabled={Boolean(busy) || !workspace?.aiReady}><Plus size={18} /> Upload document</button>
+        <button className={`scope ${!selected ? "active" : ""}`} onClick={() => choose()} disabled={Boolean(busy)}><Layers3 size={17} /> All documents {!selected && <ChevronRight size={15} className="scope-arrow" />}</button>
+        {files.length > 0 && <div className="files">
+          {files.map(file => <button key={file.id} title={file.name} className={`file ${file.id === selected ? "active" : ""}`} onClick={() => choose(file.id)} disabled={Boolean(busy)}>
+            <span className="file-icon"><FileText size={16} /></span>
+            <span className="file-copy"><strong>{file.name}</strong><small>{file.kind.toUpperCase()}{file.kind === "pdf" ? ` · ${file.pages} pages` : ""} · v{file.version}</small></span>
+          </button>)}
+        </div>}
+      </div>
+      <div className="sidebar-footer">
+        <div className="private"><ShieldCheck size={16} /> Private workspace</div>
+        <div className="account">
+          <span className="avatar">{email[0].toUpperCase()}</span>
+          <span title={email} className="account-name">{email}</span>
+          <button className="icon-button" aria-label="Sign out" title="Sign out" onClick={() => void logout()} disabled={Boolean(busy)}><LogOut size={17} /></button>
+        </div>
+      </div>
+    </aside>
+
+    <main className="main">
+      <header className="topbar">
+        <div className="breadcrumbs">
+          <button className="icon-button mobile-only" aria-label="Open library" onClick={() => setMobileOpen(true)}><Menu size={20} /></button>
+          <FolderClosed size={17} className="breadcrumb-icon" /><span className="breadcrumb-label">Workspace</span><ChevronRight size={14} /><strong>{document?.name || "All documents"}</strong>
+        </div>
+        {document ? <div className="document-actions">
+          <button className="secondary" disabled={Boolean(busy) || !workspace?.aiReady} onClick={() => uploadPicker(document.id)}><UploadCloud size={15} /><span>Replace</span></button>
+          <button className="icon-button danger" title="Delete document" aria-label="Delete document" disabled={Boolean(busy)} onClick={() => setDeleting(document)}><Trash2 size={17} /></button>
+        </div> : <div className="status-pill"><span />{files.length ? files.length + (files.length === 1 ? " document" : " documents") : "Private library"}</div>}
+      </header>
+      <section className="chat" aria-label="Document chat">
+        <div className={`chat-scroll ${exchanges.length ? "with-transcript" : ""}`}>
+          {exchanges.length === 0 ? <div className="welcome">
+            <div className="hero-icon"><Sparkles size={29} strokeWidth={1.6} /></div>
+            <h1>Chat with your documents<span>.</span></h1>
+            <p>{files.length ? "Ask a question and check the cited passages behind the answer." : "Upload a document, ask a question, and see the passages behind each answer."}</p>
+            {files.length ? <div className="suggestions">
+              {suggestions.map(item => <button key={item} disabled={!canAsk || Boolean(busy)} onClick={() => void ask(item)}><BookOpen size={17} /><span>{item}</span><ArrowRight size={16} /></button>)}
+            </div> : <button className="empty-upload" disabled={Boolean(busy) || !workspace?.aiReady} onClick={() => uploadPicker()}>
+              <span className="empty-upload-icon"><UploadCloud size={21} /></span>
+              <span><strong>Upload your first document</strong><small>PDF, TXT, Markdown, CSV · up to 20 MB</small></span>
+              <ArrowRight size={17} className="upload-arrow" />
+            </button>}
+          </div> : <div className="transcript" aria-live="polite">
+            {exchanges.map(({ question: asked, answer }, index) => <div className="exchange" key={index}>
+              <div className="user-message">{asked}</div>
+              <div className="assistant-message">
+                <span className="reply-icon"><Sparkles size={16} /></span>
+                <div className="reply">
+                  <strong className="reply-name">ViralLens</strong>
+                  {answer?.status === "answered" ? answer.claims.map((claim, i) => <div className="claim" key={i}>
+                    <p>{claim.text}</p>
+                    <div className="citations">{claim.citations.map((citation, citeIndex) => <button key={citeIndex} onClick={() => setSource(citation)}><Quote size={13} /><span>{citation.name}{citation.kind === "pdf" ? ` · p. ${citation.page}` : ""}</span><ChevronDown size={13} /></button>)}</div>
+                  </div>) : answer ? <p>{answer.message}</p> : <p className="thinking"><LoaderCircle className="spin" size={15} /> Finding evidence…</p>}
+                </div>
+              </div>
+            </div>)}
+            <div ref={bottom} />
+          </div>}
+        </div>
+        <div className="composer-wrap">
+          <div className="composer-inner">
+            {workspace && !workspace.aiReady && <div className="notice" role="status"><CircleHelp size={16} /> Set OPENAI_API_KEY on the server to upload and chat.</div>}
+            {document?.skipped ? <div className="notice" role="status"><CircleHelp size={16} /> {document.skipped} page(s) without selectable text were skipped.</div> : null}
+            {notice && <div className={`notice ${notice.error ? "error" : "success"}`} role={notice.error ? "alert" : "status"}>
+              {notice.error ? <CircleHelp size={17} /> : <Check size={17} />}<span>{notice.text}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice(undefined)}><X size={15} /></button>
+            </div>}
+            {busy && busy !== "Finding evidence…" && <div className="notice" role="status"><LoaderCircle size={16} className="spin" />{busy}</div>}
+            <form className="composer" onSubmit={event => { event.preventDefault(); void ask(question); }}>
+              <textarea ref={composer} aria-label="Ask a question" placeholder="Ask a question about your documents…" rows={1} maxLength={1200} disabled={!canAsk} value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={event => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void ask(question); }
+              }} />
+              <button type="submit" className="primary send" aria-label="Send question" disabled={!canAsk || !question.trim() || Boolean(busy)}><ArrowUp size={20} /></button>
+            </form>
+            <p className="composer-note"><ShieldCheck size={13} /> Check cited passages before relying on an answer.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    {source && <div className="dialog-overlay" onClick={() => setSource(undefined)}>
+      <section role="dialog" aria-modal="true" aria-label="Source excerpt" className="dialog" onClick={event => event.stopPropagation()}>
+        <div className="dialog-top"><span className="reply-icon"><Quote size={18} /></span><button autoFocus className="icon-button" aria-label="Close source" onClick={() => setSource(undefined)}><X size={20} /></button></div>
+        <h2>Source excerpt</h2>
+        <p className="source-meta">{source.name} · Version {source.version}{source.kind === "pdf" ? ` · Page ${source.page}` : ""}</p>
+        <blockquote>{source.quote}</blockquote>
+        <button className="secondary" onClick={() => choose(source.documentId)}><ArrowDown size={15} /> Focus this document</button>
+      </section>
+    </div>}
+    {deleting && <div className="dialog-overlay" onClick={() => setDeleting(undefined)}>
+      <section role="alertdialog" aria-modal="true" aria-labelledby="delete-title" className="dialog" onClick={event => event.stopPropagation()}>
+        <div className="dialog-top"><span className="delete-icon"><Trash2 size={19} /></span></div>
+        <h2 id="delete-title">Delete this document?</h2>
+        <p>“{deleting.name}” and its indexed passages will be removed from your workspace.</p>
+        <div className="dialog-actions"><button autoFocus className="secondary" onClick={() => setDeleting(undefined)}>Cancel</button><button className="delete-button" onClick={() => void remove(deleting)}>Delete document</button></div>
+      </section>
+    </div>}
+  </div>;
+}
