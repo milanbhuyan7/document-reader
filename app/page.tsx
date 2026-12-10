@@ -12,7 +12,7 @@ import type { WorkspaceDocument } from "../server/store";
 type Citation = { source: string; quote: string; documentId: string; name: string; page: number; kind: string; version: number };
 type Answer = { status: "answered" | "insufficient"; message?: string; claims: { text: string; citations: Citation[] }[]; revision: number; stages: Stage[] };
 type Exchange = { question: string; answer?: Answer };
-type Workspace = { documents: (WorkspaceDocument & { indexed: boolean })[]; revision: number; aiReady: boolean; canIndex: boolean; provider: string };
+type Workspace = { documents: (WorkspaceDocument & { indexed: boolean })[]; revision: number; aiReady: boolean; canIndex: boolean; configurationHint?: string };
 
 class RequestError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -426,7 +426,7 @@ export default function Home() {
         </div>
         <div className="composer-wrap">
           <div className="composer-inner">
-            {workspace && !workspace.aiReady && <div className="notice" role="status"><CircleHelp size={16} /> {workspace.provider === "Grok" ? "Set XAI_API_KEY on the server to enable Grok chat. Uploads use local embeddings." : "Set OPENAI_API_KEY on the server to upload and chat."}</div>}
+            {workspace && !workspace.aiReady && <div className="notice" role="status"><CircleHelp size={16} /> {workspace.configurationHint ?? "Set the answer provider API key on the server."}{workspace.canIndex && " Uploads use local embeddings."}</div>}
             {document && !document.indexed && <div className="notice" role="status"><CircleHelp size={16} /> Replace this file to index it with the current embedding model.</div>}
             {document?.skipped ? <div className="notice" role="status"><CircleHelp size={16} /> {document.skipped} page(s) without selectable text were skipped.</div> : null}
             {notice && <div className={`notice ${notice.error ? "error" : "success"}`} role={notice.error ? "alert" : "status"}>

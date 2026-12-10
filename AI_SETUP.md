@@ -21,3 +21,9 @@ The first AI-written output-moderation regression used the question “moderated
 > Show the actual stages of retrieval, generation, and citation verification. Run PostgreSQL and pgvector directly in the workspace without Docker. Use a local model for embeddings and send only retrieved context to Grok for answers. Preserve user scoping, version checks, and the delete-and-reupload guarantee.
 
 The Grok adapter uses the structured answer schema from the original implementation. In Grok mode, pgvector computes cosine similarity for normalized MiniLM embeddings. The progress diagram shows stages recorded by the backend, without exposing model reasoning or internal prompts.
+
+## Sarvam integration
+
+> Keep MiniLM and pgvector, add Sarvam as a configurable answer provider, and verify the real API with a synthetic PDF. Preserve source and exact quote checks.
+
+The initial `sarvam-105b` configuration authenticated but repeatedly abstained on an answerable PDF table question in the end-to-end workflow. I compared the extracted text with the actual model response and then tried `sarvam-105b-conversations`. It returned the correct table quote, abstained for an unrelated question, and passed the deletion check. That smoke test drove the Sarvam model default.

@@ -75,7 +75,7 @@ export function createApi(ai: AI) {
 
   router.get("/workspace", async (req, res) => {
     const { id, email } = await requireUser(req);
-    res.json({ email, ...await workspaceSnapshot(id, ai.embeddingModel), aiReady: ai.enabled, canIndex: ai.enabled || !!ai.localIndexing, provider: ai.provider ?? "OpenAI" });
+    res.json({ email, ...await workspaceSnapshot(id, ai.embeddingModel), aiReady: ai.enabled, canIndex: ai.enabled || !!ai.localIndexing, configurationHint: ai.configurationHint });
   });
 
   router.get("/progress/:id", async (req, res) => {
