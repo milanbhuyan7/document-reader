@@ -1,0 +1,17 @@
+# AI setup
+
+Codex helped implement and verify this take-home in a blank repository. The main product prompt was the original ViralLens brief, plus the direction to use the OpenAI APIs directly for embeddings, generation, and detection, with no Docker.
+
+Implementation instructions used during the build:
+
+> Build a TypeScript Next.js and Tailwind UI and an Express API in one process. Use Node SQLite for accounts, sessions, documents, and their vectors. Scope reads and writes by the signed-in user before ranking. Process PDF pages locally and preserve evidence provenance.
+>
+> Send a bounded set of retrieved excerpts to OpenAI. Treat document excerpts as untrusted data. Constrain generation to structured claims with exact quotes, and validate all citations server-side. Refuse to fabricate an answer when evidence is missing.
+>
+> Make replacement atomic, ensure deletion removes indexed evidence, and check the workspace revision before returning chat results. Keep the API key and local database out of Git. Verify the workflow using a second account, an unknown answer, a replaced PDF, and a deleted document. Label any test provider explicitly.
+
+The runtime generation prompt and schema live in [server/ai.ts](server/ai.ts). Prompt text alone is insufficient for provenance. The retrieval and quote checks live in [server/retrieval.ts](server/retrieval.ts).
+
+## What the AI got wrong
+
+The first AI-written output-moderation regression used the question “moderated output.” The test assumed that prompt would reach the fixture generator. It had no overlap with the fixture passages and received an orthogonal embedding, so retrieval correctly abstained before generation. The test returned HTTP 200 instead of the expected moderation error. The fixture now asks “moderated output standard hotel.” That reliably retrieves the hotel row and yields a verifiably cited claim whose text the moderation fixture flags. The test now exercises the output check, separately from input moderation and retrieval abstention.

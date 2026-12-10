@@ -3,8 +3,8 @@ import next from "next";
 import { createApi } from "./api";
 import type { AI } from "./ai";
 
-export async function startWeb(ai: AI, port: number, dev: boolean) {
-  const app = next({ dev, hostname: "0.0.0.0", port });
+export async function startWeb(ai: AI, port: number, dev: boolean, host = "0.0.0.0") {
+  const app = next({ dev, hostname: host, port });
   await app.prepare();
   const handle = app.getRequestHandler();
   const server = express();
@@ -19,5 +19,5 @@ export async function startWeb(ai: AI, port: number, dev: boolean) {
   });
   server.use("/api", createApi(ai));
   server.use((req, res) => handle(req, res));
-  return server.listen(port, "0.0.0.0", () => console.log(`ViralLens listening on port ${port}`));
+  return server.listen(port, host, () => console.log(`ViralLens listening on port ${port}`));
 }

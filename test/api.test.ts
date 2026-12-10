@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { AddressInfo } from "node:net";
+import express from "express";
+import { fixtureAI, policyPdf } from "./fixtures";
+
+test("account isolation, paged citations, abstention, moderation, version races, and deletion", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "virallens-test-"));
+  process.env.DATA_DIR = directory;
+  const { createApi } = await import("../server/api");
+  const { loadPassages } = await import("../server/store");
+  const app = express();
+  let failEmbedding = false;
+  let beforeAnswer: (() => Promise<void>) | undefined;
+  app.use("/api", createApi({
+    ...fixtureAI,
+    async embed(input) {
+      if (failEmbedding) throw new Error("Embedding failed");
+      return fixtureAI.embed(input);
+    },
+    async answer(...args) {
+      await beforeAnswer?.();
+      return fixtureAI.answer(...args);
+    },
+  }));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>(resolve => server.once("listening", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+  async function request(path: string, method = "GET", cookie = "", body?: object | FormData, headers?: HeadersInit) {
+    const requestHeaders = new Headers(headers);
+    requestHeaders.set("Cookie", cookie);
+    if (body && !(body instanceof FormData)) requestHeaders.set("Content-Type", "application/json");
+    const response = await fetch(base + path, {
+      method, headers: requestHeaders,
+      body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+    });
+    return { response, data: response.status === 204 ? null : await response.json() };
+  }
+  async function signup(email: string) {
+    const { response } = await request("/auth/signup", "POST", "", { email, password: "decaf-rabbit-29" });
+    assert.equal(response.status, 200);
+    return response.headers.get("set-cookie")!.split(";")[0];
+  }
+  function file(amount: number) {
+    const body = new FormData();
+    body.set("file", new Blob([new Uint8Array(policyPdf(amount))], { type: "application/pdf" }), "Atlas Travel Policy.pdf");
+    return body;
+  }
+  const alice = await signup("alice@example.com");
+  const bob = await signup("bob@example.com");
+  assert.equal((await request("/workspace")).response.status, 401);
+  const uploaded = await request("/documents", "POST", alice, file(180));
+  assert.equal(uploaded.response.status, 201, JSON.stringify(uploaded.data));
+  const { document } = uploaded.data;
+  const path = "/documents/" + document.id;
+  const chat = (question: string, expectedRevision: number, cookie = alice, documentId?: string) =>
+    request("/chat", "POST", cookie, { question, expectedRevision, documentId });
+
+  assert.equal(document.pages, 2);
+  assert.equal(document.version, 1);
+  assert.equal(uploaded.data.revision, 1);
+  assert.equal((await request("/workspace", "GET", bob)).data.documents.length, 0);
+  assert.equal((await request(path, "DELETE", bob)).response.status, 404);
+  assert.equal((await request(path, "PUT", bob, file(250))).response.status, 404);
+  assert.equal((await chat("Standard hotel", 0, bob, document.id)).response.status, 404);
+  assert.equal((await chat("Standard hotel", 0, bob)).data.status, "insufficient");
+  assert.equal((await request(path, "DELETE", alice, undefined, { Origin: "https://elsewhere.example" })).response.status, 403);
+  assert.equal((await request("/workspace", "GET", bob, undefined, { "X-Workspace-Account": "alice@example.com" })).response.status, 401);
+
+  const question = "What is the standard hotel cap?";
+  const initial = await chat(question, 1);
+  assert.equal(initial.response.status, 200);
+  assert.match(initial.data.claims[0].text, /USD 180/);
+  assert.equal(initial.data.claims[0].citations[0].page, 2);
+  assert.match(initial.data.claims[0].citations[0].quote, /Standard hotel.*USD 180/);
+  assert.equal((await chat("invented", 1)).data.status, "insufficient");
+  assert.equal((await chat("How many guests are allowed in each room?", 1)).data.status, "insufficient");
+  assert.equal((await chat("test moderation flag", 1)).response.status, 422);
+  assert.equal((await chat("moderated output standard hotel", 1)).response.status, 422);
+
+  failEmbedding = true;
+  assert.equal((await request(path, "PUT", alice, file(250))).response.status, 500);
+  failEmbedding = false;
+  assert.match((await chat(question, 1)).data.claims[0].text, /USD 180/);
+
+  let proceed!: () => void;
+  let modelStarted!: () => void;
+  const started = new Promise<void>(resolve => { modelStarted = resolve; });
+  const resume = new Promise<void>(resolve => { proceed = resolve; });
+  beforeAnswer = () => { modelStarted(); return resume; };
+  const pending = chat(question, 1);
+  await started;
+  const replaced = await request(path, "PUT", alice, file(210));
+  proceed();
+  assert.equal(replaced.response.status, 200);
+  assert.equal(replaced.data.document.version, 2);
+  assert.equal((await pending).response.status, 409);
+  assert.equal((await chat(question, 1)).response.status, 409);
+  const current = await chat(question, 2);
+  assert.match(current.data.claims[0].text, /USD 210/);
+  assert.equal(current.data.claims[0].citations[0].version, 2);
+
+  assert.equal((await request(path, "DELETE", alice)).response.status, 200);
+  assert.equal((await chat(question, 3)).data.status, "insufficient");
+  const { userByEmail } = await import("../server/store");
+  assert.deepEqual(loadPassages(userByEmail("alice@example.com")!.id, undefined, fixtureAI.embeddingModel), []);
+  assert.equal((await request("/auth/logout", "POST", alice)).response.status, 204);
+  assert.equal((await request("/workspace", "GET", alice)).response.status, 401);
+});
