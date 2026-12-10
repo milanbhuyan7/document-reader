@@ -67,6 +67,8 @@ test("account isolation, paged citations, abstention, moderation, version races,
   assert.equal(document.pages, 2);
   assert.equal(document.version, 1);
   assert.equal(uploaded.data.revision, 1);
+  assert.deepEqual(uploaded.data.stages.map((stage: { label: string }) => stage.label),
+    ["Read the file", "Build the search index", "Ready to search"]);
   assert.equal((await request("/workspace", "GET", bob)).data.documents.length, 0);
   assert.equal((await request(path, "DELETE", bob)).response.status, 404);
   assert.equal((await request(path, "PUT", bob, file(250))).response.status, 404);
@@ -96,8 +98,13 @@ test("account isolation, paged citations, abstention, moderation, version races,
   const started = new Promise<void>(resolve => { modelStarted = resolve; });
   const resume = new Promise<void>(resolve => { proceed = resolve; });
   beforeAnswer = () => { modelStarted(); return resume; };
-  const pending = chat(question, 1);
+  const operationId = "8c34529f-8750-4e8d-a1d9-b91bc3a4607e";
+  const pending = request("/chat", "POST", alice, { question, expectedRevision: 1 }, { "X-Operation-ID": operationId });
   await started;
+  const progressPath = "/progress/" + operationId;
+  const progress = await request(progressPath, "GET", alice);
+  assert.equal(progress.data.stages.at(-1).label, "Draft from sources");
+  assert.deepEqual((await request(progressPath, "GET", bob)).data.stages, []);
   const replaced = await request(path, "PUT", alice, file(210));
   proceed();
   assert.equal(replaced.response.status, 200);
@@ -107,11 +114,18 @@ test("account isolation, paged citations, abstention, moderation, version races,
   const current = await chat(question, 2);
   assert.match(current.data.claims[0].text, /USD 210/);
   assert.equal(current.data.claims[0].citations[0].version, 2);
+  assert.equal(current.data.stages.at(-1).label, "Verify and check the answer");
 
   assert.equal((await request(path, "DELETE", alice)).response.status, 200);
   assert.equal((await chat(question, 3)).data.status, "insufficient");
   const { userByEmail } = await import("../server/store");
   assert.deepEqual(loadPassages(userByEmail("alice@example.com")!.id, undefined, fixtureAI.embeddingModel), []);
+  const unrelated = new FormData();
+  unrelated.set("file", new Blob(["Employees may adopt a workplace plant."]), "Plant Policy.txt");
+  const added = await request("/documents", "POST", alice, unrelated);
+  assert.equal(added.response.status, 201);
+  assert.equal((await chat(question, added.data.revision)).data.status, "insufficient");
+  assert.deepEqual(loadPassages(userByEmail("alice@example.com")!.id, document.id, fixtureAI.embeddingModel), []);
   assert.equal((await request("/auth/logout", "POST", alice)).response.status, 204);
   assert.equal((await request("/workspace", "GET", alice)).response.status, 401);
 });

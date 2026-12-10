@@ -6,10 +6,11 @@ import {
   Plus, Quote, ScanLine, ShieldCheck, Sparkles, Trash2, UploadCloud, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import type { Stage } from "../shared/progress";
 import type { WorkspaceDocument } from "../server/store";
 
 type Citation = { source: string; quote: string; documentId: string; name: string; page: number; kind: string; version: number };
-type Answer = { status: "answered" | "insufficient"; message?: string; claims: { text: string; citations: Citation[] }[]; revision: number };
+type Answer = { status: "answered" | "insufficient"; message?: string; claims: { text: string; citations: Citation[] }[]; revision: number; stages: Stage[] };
 type Exchange = { question: string; answer?: Answer };
 type Workspace = { documents: WorkspaceDocument[]; revision: number; aiReady: boolean };
 
@@ -29,6 +30,16 @@ const json = (body: unknown): RequestInit => ({
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
+
+function Steps({ stages, running = false }: { stages: Stage[]; running?: boolean }) {
+  return <ol className="steps" aria-live={running ? "polite" : "off"}>
+    {stages.map((stage, index) => <li key={stage.label}>
+      <span className="step-marker">{running && index === stages.length - 1
+        ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}</span>
+      <div><strong>{stage.label}</strong><p>{stage.detail}</p></div>
+    </li>)}
+  </ol>;
+}
 
 function Brand() {
   return <div className="brand"><span className="brand-mark"><ScanLine size={20} /></span><span>Viral<span className="brand-accent">Lens</span></span></div>;
@@ -98,6 +109,8 @@ export default function Home() {
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState("");
+  const [activeStages, setActiveStages] = useState<Stage[]>([]);
+  const [uploadReport, setUploadReport] = useState<{ name: string; stages: Stage[] }>();
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [source, setSource] = useState<Citation>();
   const [deleting, setDeleting] = useState<WorkspaceDocument>();
@@ -127,7 +140,10 @@ export default function Home() {
     const result = await workspaceApi<Workspace>("/workspace");
     if (currentAccount.current !== email) return;
     if (result.revision < revision.current) return;
-    if (result.revision !== revision.current) clearChat();
+    if (result.revision !== revision.current) {
+      clearChat();
+      setUploadReport(undefined);
+    }
     revision.current = result.revision;
     setWorkspace(result);
     setSelected(current => result.documents.some(doc => doc.id === current) ? current : undefined);
@@ -138,7 +154,7 @@ export default function Home() {
     const reload = () => refresh().catch(error => {
       if (currentAccount.current !== email) return;
       if (error instanceof RequestError && error.status === 401) {
-        revision.current = -1; clearChat(); setWorkspace(null); setSelected(undefined); setQuestion(""); setNotice(undefined); setEmail(null);
+        revision.current = -1; clearChat(); setWorkspace(null); setSelected(undefined); setQuestion(""); setNotice(undefined); setUploadReport(undefined); setEmail(null);
       } else {
         setNotice({ text: errorMessage(error), error: true });
       }
@@ -178,28 +194,55 @@ export default function Home() {
     fileInput.current?.click();
   }
 
+  function watchProgress(first: Stage) {
+    const id = crypto.randomUUID();
+    let watching = true;
+    let fetching = false;
+    setActiveStages([first]);
+    const timer = window.setInterval(async () => {
+      if (fetching) return;
+      fetching = true;
+      try {
+        const { stages } = await workspaceApi<{ stages: Stage[] }>("/progress/" + id);
+        if (watching && stages.length) setActiveStages([first, ...stages]);
+      } catch {
+        // The operation response reports failures independently of progress polling.
+      } finally {
+        fetching = false;
+      }
+    }, 300);
+    return {
+      headers: { "X-Operation-ID": id },
+      stop() { watching = false; window.clearInterval(timer); setActiveStages([]); },
+    };
+  }
+
   async function upload(file?: File) {
     if (!file || operation.current) return;
     const target = replacing.current;
     operation.current = true;
     setBusy(target ? "Replacing document…" : "Reading and indexing…");
     setNotice(undefined);
+    setUploadReport(undefined);
+    const first = { label: "Send file", detail: `Send ${file.name} to your workspace for processing.` };
+    const progress = watchProgress(first);
     try {
       const body = new FormData();
       body.set("file", file);
-      const { document, revision: current } = await workspaceApi<{ document: WorkspaceDocument; revision: number }>(
-        target ? "/documents/" + target : "/documents", { method: target ? "PUT" : "POST", body },
+      const { document, revision: current, stages } = await workspaceApi<{ document: WorkspaceDocument; revision: number; stages: Stage[] }>(
+        target ? "/documents/" + target : "/documents", { method: target ? "PUT" : "POST", body, headers: progress.headers },
       );
       clearChat();
       revision.current = Math.max(revision.current, current);
       setMobileOpen(false);
       await refresh();
+      if (revision.current === current) setUploadReport({ name: document.name, stages: [first, ...stages] });
       const skipped = document.skipped ? ` ${document.skipped} page(s) without selectable text were skipped.` : "";
       setNotice({ text: (target ? "Current version replaced." : "Document added to your library.") + skipped, error: false });
     } catch (error) {
       setNotice({ text: errorMessage(error), error: true });
     } finally {
-      setBusy(""); operation.current = false;
+      progress.stop(); setBusy(""); operation.current = false;
     }
   }
 
@@ -212,9 +255,10 @@ export default function Home() {
     try {
       const result = await workspaceApi<{ revision: number }>("/documents/" + document.id, { method: "DELETE" });
       clearChat();
+      setUploadReport(undefined);
       revision.current = Math.max(revision.current, result.revision);
       await refresh();
-      setNotice({ text: "Document and its indexed passages deleted.", error: false });
+      setNotice({ text: "Document and its indexed passages deleted. The conversation was cleared.", error: false });
     } catch (error) {
       setNotice({ text: errorMessage(error), error: true });
     } finally {
@@ -235,8 +279,12 @@ export default function Home() {
       answer: exchange.answer?.claims.map(claim => claim.text).join("\n").slice(0, 1800) || "",
     }));
     setExchanges(previous => [...previous, { question: query }]);
+    const progress = watchProgress({ label: "Send question", detail: "Use the current document library and chat scope." });
     try {
-      const answer = await workspaceApi<Answer>("/chat", json({ question: query, documentId: selected, expectedRevision, history }));
+      const request = json({ question: query, documentId: selected, expectedRevision, history });
+      const headers = new Headers(request.headers);
+      headers.set("X-Operation-ID", progress.headers["X-Operation-ID"]);
+      const answer = await workspaceApi<Answer>("/chat", { ...request, headers });
       if (answer.revision === revision.current) {
         setExchanges(previous => [...previous.slice(0, -1), { question: query, answer }]);
       }
@@ -248,7 +296,7 @@ export default function Home() {
       setNotice({ text: errorMessage(error), error: true });
       if (error instanceof RequestError && error.status === 409) await refresh().catch(() => {});
     } finally {
-      operation.current = false; setBusy(""); composer.current?.focus();
+      progress.stop(); operation.current = false; setBusy(""); composer.current?.focus();
     }
   }
 
@@ -258,7 +306,7 @@ export default function Home() {
     try {
       await api("/auth/logout", { method: "POST" });
       revision.current = -1;
-      setWorkspace(null); setEmail(null); setSelected(undefined); setQuestion(""); setNotice(undefined); clearChat();
+      setWorkspace(null); setEmail(null); setSelected(undefined); setQuestion(""); setNotice(undefined); setUploadReport(undefined); clearChat();
     } catch (error) {
       setNotice({ text: errorMessage(error), error: true });
     } finally {
@@ -334,7 +382,11 @@ export default function Home() {
                   {answer?.status === "answered" ? answer.claims.map((claim, i) => <div className="claim" key={i}>
                     <p>{claim.text}</p>
                     <div className="citations">{claim.citations.map((citation, citeIndex) => <button key={citeIndex} onClick={() => setSource(citation)}><Quote size={13} /><span>{citation.name}{citation.kind === "pdf" ? ` · p. ${citation.page}` : ""}</span><ChevronDown size={13} /></button>)}</div>
-                  </div>) : answer ? <p>{answer.message}</p> : <p className="thinking"><LoaderCircle className="spin" size={15} /> Finding evidence…</p>}
+                  </div>) : answer ? <p>{answer.message}</p> : <Steps stages={activeStages} running />}
+                  {answer && <details className="process-details">
+                    <summary>{answer.status === "answered" ? "How this answer was made" : "Why no answer was shown"}</summary>
+                    <Steps stages={answer.stages} />
+                  </details>}
                 </div>
               </div>
             </div>)}
@@ -348,7 +400,15 @@ export default function Home() {
             {notice && <div className={`notice ${notice.error ? "error" : "success"}`} role={notice.error ? "alert" : "status"}>
               {notice.error ? <CircleHelp size={17} /> : <Check size={17} />}<span>{notice.text}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice(undefined)}><X size={15} /></button>
             </div>}
-            {busy && busy !== "Finding evidence…" && <div className="notice" role="status"><LoaderCircle size={16} className="spin" />{busy}</div>}
+            {busy && busy !== "Finding evidence…" && (activeStages.length
+              ? <section className="process-details upload-process" aria-label="Upload progress">
+                <strong>{busy}</strong><Steps stages={activeStages} running />
+              </section>
+              : <div className="notice" role="status"><LoaderCircle size={16} className="spin" />{busy}</div>)}
+            {!busy && uploadReport && <details className="process-details upload-process">
+              <summary>How {uploadReport.name} was indexed</summary>
+              <Steps stages={uploadReport.stages} />
+            </details>}
             <form className="composer" onSubmit={event => { event.preventDefault(); void ask(question); }}>
               <textarea ref={composer} aria-label="Ask a question" placeholder="Ask a question about your documents…" rows={1} maxLength={1200} disabled={!canAsk} value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={event => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void ask(question); }

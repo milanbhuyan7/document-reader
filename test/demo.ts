@@ -58,11 +58,16 @@ try {
   await page.getByRole("button", { name: "Upload document" }).click();
   await (await upload).setFiles(file(180));
   await page.getByText("Document added to your library.").waitFor();
-  await caption("Upload a two-page PDF with an expense table.", 3000);
+  await page.getByText("How Atlas Travel Policy.pdf was indexed").click();
+  await page.getByText("Build the search index").waitFor();
+  await caption("Upload a PDF and see how its passages became searchable.", 3200);
+  await page.getByText("How Atlas Travel Policy.pdf was indexed").click();
 
   await ask("What is the standard hotel cap?");
   await page.getByText("The maximum for a standard hotel is USD 180 per night.").waitFor();
-  await caption("Ask a question and get a page citation.", 2800);
+  await page.getByText("How this answer was made").click();
+  await page.getByText("Verify and check the answer").waitFor();
+  await caption("See how search, generation, and quote checks produced this answer.", 3300);
   await page.getByRole("button", { name: /Atlas Travel Policy.pdf · p. 2/ }).click();
   await page.getByRole("dialog", { name: "Source excerpt" }).waitFor();
   assert.match(await page.locator("blockquote").innerText(), /Standard hotel.*USD 180/);
@@ -84,9 +89,19 @@ try {
 
   await page.getByRole("button", { name: "Delete document", exact: true }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete document" }).click();
-  await page.getByText("Document and its indexed passages deleted.").waitFor();
+  await page.getByText("Document and its indexed passages deleted. The conversation was cleared.").waitFor();
   assert.ok(await page.getByRole("textbox", { name: "Ask a question" }).isDisabled());
   await caption("Delete the file, its index, and the visible conversation.", 2400);
+  const newUpload = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Upload document" }).click();
+  await (await newUpload).setFiles({
+    name: "Plant Policy.txt", mimeType: "text/plain", buffer: Buffer.from("Employees may adopt a workplace plant."),
+  });
+  await page.getByText("Document added to your library.").waitFor();
+  await ask("What is the standard hotel cap?");
+  await page.getByText(/couldn’t find enough evidence/).waitFor();
+  assert.equal(await page.getByText(/USD 210/).count(), 0);
+  await caption("Upload a different file. The deleted policy no longer answers questions.", 2800);
   assert.deepEqual(errors, []);
 
   await page.setViewportSize({ width: 390, height: 844 });

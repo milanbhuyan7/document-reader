@@ -170,3 +170,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; }
 }
+
+.process-details { margin-top: 10px; color: var(--green); font-size: 12px; }
+.process-details summary { cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
+.upload-process { margin: 0 0 8px; padding: 9px 12px; border-radius: 10px; border: 1px solid #dce6d9; background: #f3f6ef; max-height: 34dvh; overflow: auto; }
+.steps { display: grid; gap: 8px; margin: 8px 0 2px; padding: 0; }
+.steps li { display: flex; align-items: flex-start; gap: 8px; color: var(--ink); font-size: 12px; list-style: none; }
+.step-marker { display: grid; flex: 0 0 20px; place-items: center; height: 20px; border-radius: 50%; color: var(--green); background: var(--soft); }
+.steps strong { font-size: 12px; font-weight: 650; }
+.steps li p { margin: 1px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }

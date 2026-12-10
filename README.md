@@ -1,6 +1,6 @@
 # ViralLens
 
-ViralLens is a private document workspace. Upload a file, ask a question in ordinary language, and open the exact excerpts behind the answer. Chat can search the whole library or one selected document.
+ViralLens is a private document workspace. Upload a file, ask a question in ordinary language, and open the exact excerpts behind the answer. Chat can search the whole library or one selected document. Upload progress shows extraction and indexing. Each answer includes an expandable explanation of the search, drafting, and citation checks.
 
 ## Run it
 
@@ -45,7 +45,7 @@ For an HTTPS deployment, mount a persistent private data directory, set `SECURE_
 
 ## Verification
 
-`npm run build` builds and type-checks the production frontend. `npm run check` runs the TypeScript compiler. `npm test` uses a temporary SQLite database, a two-page PDF with a table, and a deterministic model double. It covers cross-account access, cross-origin writes, the page citation and its quote, insufficient evidence, input and output moderation, failed replacement, replacement during a pending chat, and cascading deletion.
+`npm run build` builds and type-checks the production frontend. `npm run check` runs the TypeScript compiler. `npm test` uses a temporary SQLite database, a two-page PDF with a table, and a deterministic model double. It covers cross-account access, cross-origin writes, the page citation and its quote, insufficient evidence, input and output moderation, failed replacement, replacement during a pending chat, and cascading deletion followed by an unrelated upload that cannot retrieve the removed text.
 
 The browser demo uses the same fixture provider to exercise sign-up, upload, chat, citation inspection, abstention, replacement, and deletion. It also checks mobile navigation. To reproduce it after a production build:
 
@@ -54,6 +54,6 @@ npx playwright install chromium
 npx tsx test/demo.ts
 ```
 
-The live OpenAI endpoints require a project key. This workspace did not have one, so live answer quality, latency and provider model access are unverified. A live acceptance pass should include a new multi-page PDF, an exact numeric question, an unanswerable question, a document containing embedded instructions, and a second account that cannot see the first account’s library.
+The live OpenAI endpoints require a project key. A configured key authenticated and moderation responded, but the project returned `credit_balance_exhausted` for embeddings and generation. Live answer quality and latency are still unverified. A live acceptance pass should include a new multi-page PDF, an exact numeric question, an unanswerable question, a document containing embedded instructions, and a second account that cannot see the first account’s library.
 
 See [AI_SETUP.md](AI_SETUP.md) for the AI workflow and an error caught during verification.

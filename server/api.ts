@@ -3,6 +3,7 @@ import express, { type ErrorRequestHandler, type Request } from "express";
 import { rateLimit } from "express-rate-limit";
 import multer from "multer";
 import { z } from "zod";
+import type { Stage } from "../shared/progress";
 import { type AI } from "./ai";
 import { authRoutes, requireUser } from "./auth";
 import { extract } from "./documents";
@@ -44,6 +45,20 @@ export function createApi(ai: AI) {
   const router = express.Router();
   const indexing = new Set<string>();
   const querying = new Set<string>();
+  const progress = new Map<string, { owner: string; stages: Stage[] }>();
+
+  function track(req: Request, owner: string) {
+    const operation = idSchema.safeParse(req.get("X-Operation-ID"));
+    const stages: Stage[] = [];
+    const key = operation.success ? owner + "/" + operation.data : undefined;
+    const record = { owner, stages };
+    if (key) progress.set(key, record);
+    return {
+      stages,
+      add(label: string, detail: string) { stages.push({ label, detail }); },
+      close() { if (key && progress.get(key) === record) progress.delete(key); },
+    };
+  }
   const usage = rateLimit({
     windowMs: 60_000, limit: 20, keyGenerator: req => requireUser(req).id,
     standardHeaders: "draft-8", legacyHeaders: false,
@@ -63,6 +78,12 @@ export function createApi(ai: AI) {
     res.json({ email, documents: listDocuments(id), revision: revision(id), aiReady: ai.enabled });
   });
 
+  router.get("/progress/:id", (req, res) => {
+    const { id: owner } = requireUser(req);
+    const operation = progress.get(owner + "/" + idSchema.parse(req.params.id));
+    res.json({ stages: operation?.stages ?? [] });
+  });
+
   async function upload(req: Request, documentId?: string) {
     const { id: owner } = requireUser(req);
     const previous = documentId ? findDocument(owner, documentId) : undefined;
@@ -76,11 +97,14 @@ export function createApi(ai: AI) {
     }
 
     indexing.add(owner);
+    const flow = track(req, owner);
     try {
+      flow.add("Read the file", "Extract selectable text and preserve PDF page numbers.");
       const { passages, ...parsed } = await extract(req.file);
       if (countOtherPassages(owner, id) + passages.length > 2500) {
         throw new HttpError(413, "This workspace has reached its indexing limit. Remove a document to free space.");
       }
+      flow.add("Build the search index", `Split the text into ${passages.length} passages and send them to OpenAI for embeddings.`);
       const vectors = await ai.embed(passages.map(passage => passage.text));
       const document = {
         ...parsed, id, version: (previous?.version ?? 0) + 1, updatedAt: new Date().toISOString(),
@@ -92,8 +116,12 @@ export function createApi(ai: AI) {
         }
         saveDocument(owner, document, passages.map((passage, i) => ({ ...passage, vector: vectors[i] })), ai.embeddingModel);
       });
-      return { document, revision: revision(owner) };
+      flow.add("Ready to search", previous
+        ? `Version ${document.version} is active. The earlier version’s passages and embeddings were removed.`
+        : `${passages.length} passages are searchable in your library.`);
+      return { document, revision: revision(owner), stages: flow.stages };
     } finally {
+      flow.close();
       indexing.delete(owner);
     }
   }
@@ -122,34 +150,45 @@ export function createApi(ai: AI) {
     };
     checkRevision();
     if (documentId && !findDocument(id, documentId)) throw new HttpError(404, "Document not found.");
-    const abstain = () => res.json({
-      status: "insufficient", message: "I couldn’t find enough evidence in the current sources to answer that.",
-      claims: [], revision: snapshot,
-    });
     if (querying.has(id) || querying.size >= 12) throw new HttpError(429, "Chat is busy. Try again shortly.");
     const passages = loadPassages(id, documentId, ai.embeddingModel);
-    if (!passages.length) return abstain();
+    const flow = track(req, id);
+    const abstain = (detail: string) => {
+      flow.add("Withhold the answer", detail);
+      return res.json({
+        status: "insufficient", message: "I couldn’t find enough evidence in the current sources to answer that.",
+        claims: [], revision: snapshot, stages: flow.stages,
+      });
+    };
     querying.add(id);
     try {
+      if (!passages.length) return abstain("There were no indexed passages in the selected scope.");
+      flow.add("Check the question", "Run the question through OpenAI moderation.");
       if (await ai.flagged(question)) throw new HttpError(422, "This question was flagged by the safety check.");
       checkRevision();
       const query = history.length ? question + "\nPrevious question: " + history.at(-1)?.question : question;
+      flow.add("Search for evidence", `Compare the question with ${passages.length} indexed passages in ${documentId ? "the selected document" : "your library"} using keyword and semantic search.`);
       const [vector] = await ai.embed([query]);
       const matches = retrieve(passages, vector, query);
       checkRevision();
-      if (!matches.length) return abstain();
+      if (!matches.length) return abstain("Search returned no matching passages.");
+      const matchedDocuments = new Set(matches.map(match => match.documentId)).size;
+      flow.add("Draft from sources", `Send ${matches.length} matching passages from ${matchedDocuments} document(s) to OpenAI with the question.`);
       const draft = await ai.answer(question, history, matches.map((passage, i) => ({
         source: `S${i + 1}`, document: passage.name, page: passage.page, text: passage.text,
       })));
       checkRevision();
       const claims = verify(draft, matches);
-      if (!claims.length) return abstain();
+      if (!claims.length) return abstain("The model did not supply an answer with verifiable quotes.");
+      const citationCount = claims.reduce((count, claim) => count + claim.citations.length, 0);
+      flow.add("Verify and check the answer", `Matched ${citationCount} quoted excerpt(s) against the retrieved text. Run the generated answer through moderation.`);
       if (await ai.flagged(claims.map(claim => claim.text).join("\n"))) {
         throw new HttpError(422, "The generated answer was flagged by the safety check.");
       }
       checkRevision();
-      return res.json({ status: "answered", claims, revision: snapshot });
+      return res.json({ status: "answered", claims, revision: snapshot, stages: flow.stages });
     } finally {
+      flow.close();
       querying.delete(id);
     }
   });
@@ -163,6 +202,9 @@ export function createApi(ai: AI) {
       .json({ error: error.code === "LIMIT_FILE_SIZE" ? "Files can be up to 20 MB." : "Send exactly one file." });
     if (error.status === 413 || error.type === "entity.parse.failed") {
       return res.status(error.status).json({ error: "Invalid or oversized request body." });
+    }
+    if (error.code === "credit_balance_exhausted" || error.code === "insufficient_quota") {
+      return res.status(503).json({ error: "The OpenAI project is out of API credits. Add credits in OpenAI Billing, then retry." });
     }
     if (typeof error.name === "string" && /API|RateLimit|Authentication|PermissionDenied/.test(error.name)) {
       return res.status(502).json({ error: "OpenAI could not complete the request. Check API access and billing, then try again." });
