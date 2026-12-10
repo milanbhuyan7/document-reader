@@ -12,17 +12,36 @@ import type { WorkspaceDocument } from "../server/store";
 type Citation = { source: string; quote: string; documentId: string; name: string; page: number; kind: string; version: number };
 type Answer = { status: "answered" | "insufficient"; message?: string; claims: { text: string; citations: Citation[] }[]; revision: number; stages: Stage[] };
 type Exchange = { question: string; answer?: Answer };
-type Workspace = { documents: WorkspaceDocument[]; revision: number; aiReady: boolean };
+type Workspace = { documents: (WorkspaceDocument & { indexed: boolean })[]; revision: number; aiReady: boolean; canIndex: boolean; provider: string };
 
 class RequestError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch("/api" + path, { cache: "no-store", ...options });
+  const headers = new Headers(options?.headers);
+  headers.set("Accept", "application/json");
+  const response = await fetch("/api" + path, { cache: "no-store", ...options, headers });
   if (response.status === 204) return undefined as T;
-  const data = await response.json();
-  if (!response.ok) throw new RequestError(response.status, data.error || "The request could not be completed.");
+  const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+  if (type !== "application/json" && !type?.endsWith("+json")) {
+    if (response.status === 401 || response.status === 403 || response.redirected) {
+      throw new RequestError(0, "The preview requires access. Reopen it from your signed-in Codex chat, then retry.");
+    }
+    if (response.status === 413) {
+      throw new RequestError(413, "The preview rejected this upload as too large. Try a smaller file.");
+    }
+    throw new RequestError(response.status, `The workspace returned an unexpected response (HTTP ${response.status}). Reload the page and try again.`);
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new RequestError(response.status, "The API response was incomplete. Reload the page and try again.");
+  }
+  if (!response.ok) {
+    throw new RequestError(response.status, typeof data?.error === "string" ? data.error : "The request could not be completed.");
+  }
   return data as T;
 }
 
@@ -31,9 +50,10 @@ const json = (body: unknown): RequestInit => ({
 });
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "Something went wrong.";
 
-function Steps({ stages, running = false }: { stages: Stage[]; running?: boolean }) {
-  return <ol className="steps" aria-live={running ? "polite" : "off"}>
-    {stages.map((stage, index) => <li key={stage.label}>
+function Steps({ stages, running = false, pipeline = false }: { stages: Stage[]; running?: boolean; pipeline?: boolean }) {
+  return <ol className={pipeline ? "steps rag-pipeline" : "steps"} aria-live={running ? "polite" : "off"}>
+    {stages.map((stage, index) => <li key={stage.label} aria-current={running && index === stages.length - 1 ? "step" : undefined}>
+      {pipeline && index > 0 && <ChevronRight className="pipeline-arrow" size={16} aria-hidden="true" />}
       <span className="step-marker">{running && index === stages.length - 1
         ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}</span>
       <div><strong>{stage.label}</strong><p>{stage.detail}</p></div>
@@ -83,7 +103,7 @@ function Auth({ signedIn }: { signedIn: (email: string) => void }) {
       <section className="auth-card">
         <div className="auth-icon"><ShieldCheck size={23} /></div>
         <h2>{signup ? "Create your workspace" : "Welcome back"}</h2>
-        <p>{signup ? "Your library is scoped to your account. OpenAI processes document text to power search and answers." : "Sign in to open your document library."}</p>
+        <p>{signup ? "Your library is scoped to your account. The configured AI provider receives selected excerpts to answer questions." : "Sign in to open your document library."}</p>
         <form onSubmit={submit}>
           <label>Email address<input aria-label="Email address" name="email" type="email" placeholder="you@example.com" required autoComplete="email" maxLength={254} /></label>
           <label>Password<input aria-label="Password" name="password" type="password" placeholder="At least 10 characters" required minLength={10} maxLength={128} autoComplete={signup ? "new-password" : "current-password"} /></label>
@@ -104,6 +124,7 @@ const suggestions = ["Summarize the key points", "What dates or deadlines are me
 
 export default function Home() {
   const [email, setEmail] = useState<string | null | undefined>(undefined);
+  const [sessionError, setSessionError] = useState("");
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [selected, setSelected] = useState<string>();
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
@@ -131,7 +152,10 @@ export default function Home() {
   }, [email]);
 
   useEffect(() => {
-    api<{ email: string }>("/auth/session").then(result => setEmail(result.email)).catch(() => setEmail(null));
+    api<{ email: string }>("/auth/session").then(result => setEmail(result.email)).catch(error => {
+      if (error instanceof RequestError && error.status === 401) setEmail(null);
+      else setSessionError(errorMessage(error));
+    });
   }, []);
 
   const clearChat = useCallback(() => { setExchanges([]); setSource(undefined); }, []);
@@ -314,12 +338,19 @@ export default function Home() {
     }
   }
 
+  if (sessionError) return <main className="loading">
+    <section className="session-error">
+      <Brand />
+      <p role="alert">{sessionError}</p>
+      <button className="secondary" onClick={() => window.location.reload()}>Reload workspace</button>
+    </section>
+  </main>;
   if (email === undefined) return <main className="loading"><Brand /><LoaderCircle size={18} className="spin" aria-label="Loading workspace" /></main>;
   if (!email) return <Auth signedIn={setEmail} />;
 
   const files = workspace?.documents ?? [];
   const document = files.find(item => item.id === selected);
-  const canAsk = Boolean(workspace?.aiReady && files.length);
+  const canAsk = Boolean(workspace?.aiReady && files.some(file => file.indexed && (!selected || file.id === selected)));
   return <div className="workspace">
     <input ref={fileInput} type="file" accept=".pdf,.txt,.md,.csv" hidden onChange={event => {
       const file = event.target.files?.[0]; event.target.value = ""; void upload(file);
@@ -329,12 +360,12 @@ export default function Home() {
       <div className="sidebar-brand"><Brand /><button className="icon-button mobile-only" aria-label="Close library" onClick={() => setMobileOpen(false)}><X size={19} /></button></div>
       <div className="library">
         <div className="library-label"><span>LIBRARY</span><span>{files.length}</span></div>
-        <button className="primary upload" onClick={() => uploadPicker()} disabled={Boolean(busy) || !workspace?.aiReady}><Plus size={18} /> Upload document</button>
+        <button className="primary upload" onClick={() => uploadPicker()} disabled={Boolean(busy) || !workspace?.canIndex}><Plus size={18} /> Upload document</button>
         <button className={`scope ${!selected ? "active" : ""}`} onClick={() => choose()} disabled={Boolean(busy)}><Layers3 size={17} /> All documents {!selected && <ChevronRight size={15} className="scope-arrow" />}</button>
         {files.length > 0 && <div className="files">
           {files.map(file => <button key={file.id} title={file.name} className={`file ${file.id === selected ? "active" : ""}`} onClick={() => choose(file.id)} disabled={Boolean(busy)}>
             <span className="file-icon"><FileText size={16} /></span>
-            <span className="file-copy"><strong>{file.name}</strong><small>{file.kind.toUpperCase()}{file.kind === "pdf" ? ` · ${file.pages} pages` : ""} · v{file.version}</small></span>
+            <span className="file-copy"><strong>{file.name}</strong><small>{file.kind.toUpperCase()}{file.kind === "pdf" ? ` · ${file.pages} pages` : ""} · v{file.version}{!file.indexed ? " · Reindex needed" : ""}</small></span>
           </button>)}
         </div>}
       </div>
@@ -355,7 +386,7 @@ export default function Home() {
           <FolderClosed size={17} className="breadcrumb-icon" /><span className="breadcrumb-label">Workspace</span><ChevronRight size={14} /><strong>{document?.name || "All documents"}</strong>
         </div>
         {document ? <div className="document-actions">
-          <button className="secondary" disabled={Boolean(busy) || !workspace?.aiReady} onClick={() => uploadPicker(document.id)}><UploadCloud size={15} /><span>Replace</span></button>
+          <button className="secondary" disabled={Boolean(busy) || !workspace?.canIndex} onClick={() => uploadPicker(document.id)}><UploadCloud size={15} /><span>Replace</span></button>
           <button className="icon-button danger" title="Delete document" aria-label="Delete document" disabled={Boolean(busy)} onClick={() => setDeleting(document)}><Trash2 size={17} /></button>
         </div> : <div className="status-pill"><span />{files.length ? files.length + (files.length === 1 ? " document" : " documents") : "Private library"}</div>}
       </header>
@@ -367,7 +398,7 @@ export default function Home() {
             <p>{files.length ? "Ask a question and check the cited passages behind the answer." : "Upload a document, ask a question, and see the passages behind each answer."}</p>
             {files.length ? <div className="suggestions">
               {suggestions.map(item => <button key={item} disabled={!canAsk || Boolean(busy)} onClick={() => void ask(item)}><BookOpen size={17} /><span>{item}</span><ArrowRight size={16} /></button>)}
-            </div> : <button className="empty-upload" disabled={Boolean(busy) || !workspace?.aiReady} onClick={() => uploadPicker()}>
+            </div> : <button className="empty-upload" disabled={Boolean(busy) || !workspace?.canIndex} onClick={() => uploadPicker()}>
               <span className="empty-upload-icon"><UploadCloud size={21} /></span>
               <span><strong>Upload your first document</strong><small>PDF, TXT, Markdown, CSV · up to 20 MB</small></span>
               <ArrowRight size={17} className="upload-arrow" />
@@ -382,10 +413,10 @@ export default function Home() {
                   {answer?.status === "answered" ? answer.claims.map((claim, i) => <div className="claim" key={i}>
                     <p>{claim.text}</p>
                     <div className="citations">{claim.citations.map((citation, citeIndex) => <button key={citeIndex} onClick={() => setSource(citation)}><Quote size={13} /><span>{citation.name}{citation.kind === "pdf" ? ` · p. ${citation.page}` : ""}</span><ChevronDown size={13} /></button>)}</div>
-                  </div>) : answer ? <p>{answer.message}</p> : <Steps stages={activeStages} running />}
-                  {answer && <details className="process-details">
+                  </div>) : answer ? <p>{answer.message}</p> : <Steps stages={activeStages} running pipeline />}
+                  {answer && <details className="process-details" open={index === exchanges.length - 1}>
                     <summary>{answer.status === "answered" ? "How this answer was made" : "Why no answer was shown"}</summary>
-                    <Steps stages={answer.stages} />
+                    <Steps stages={answer.stages} pipeline />
                   </details>}
                 </div>
               </div>
@@ -395,7 +426,8 @@ export default function Home() {
         </div>
         <div className="composer-wrap">
           <div className="composer-inner">
-            {workspace && !workspace.aiReady && <div className="notice" role="status"><CircleHelp size={16} /> Set OPENAI_API_KEY on the server to upload and chat.</div>}
+            {workspace && !workspace.aiReady && <div className="notice" role="status"><CircleHelp size={16} /> {workspace.provider === "Grok" ? "Set XAI_API_KEY on the server to enable Grok chat. Uploads use local embeddings." : "Set OPENAI_API_KEY on the server to upload and chat."}</div>}
+            {document && !document.indexed && <div className="notice" role="status"><CircleHelp size={16} /> Replace this file to index it with the current embedding model.</div>}
             {document?.skipped ? <div className="notice" role="status"><CircleHelp size={16} /> {document.skipped} page(s) without selectable text were skipped.</div> : null}
             {notice && <div className={`notice ${notice.error ? "error" : "success"}`} role={notice.error ? "alert" : "status"}>
               {notice.error ? <CircleHelp size={17} /> : <Check size={17} />}<span>{notice.text}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice(undefined)}><X size={15} /></button>

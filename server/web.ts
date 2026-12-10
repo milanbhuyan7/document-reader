@@ -2,8 +2,10 @@ import express from "express";
 import next from "next";
 import { createApi } from "./api";
 import type { AI } from "./ai";
+import { initializeStore } from "./store";
 
 export async function startWeb(ai: AI, port: number, dev: boolean, host = "0.0.0.0") {
+  await initializeStore();
   const app = next({ dev, hostname: host, port });
   await app.prepare();
   const handle = app.getRequestHandler();

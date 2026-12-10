@@ -4,7 +4,7 @@ import type { Passage, WorkspaceDocument } from "./store";
 import { HttpError } from "./errors";
 
 const maxPassages = 1000;
-const passageLength = 1900;
+const passageLength = 1100;
 
 function splitPage(text: string, page: number): Passage[] {
   const result: Passage[] = [];
@@ -13,14 +13,14 @@ function splitPage(text: string, page: number): Passage[] {
     let end = Math.min(start + passageLength, text.length);
     if (end < text.length) {
       const newline = text.lastIndexOf("\n", end - 1);
-      const boundary = newline > start + 1100 ? newline : text.lastIndexOf(" ", end - 1);
-      if (boundary > start + 1100) end = boundary;
+      const boundary = newline > start + 650 ? newline : text.lastIndexOf(" ", end - 1);
+      if (boundary > start + 650) end = boundary;
     }
     const passage = text.slice(start, end).trim();
     if (passage) result.push({ page, text: passage });
     if (end === text.length) break;
-    const overlap = text.lastIndexOf("\n", end - 180);
-    start = overlap > end - 390 ? overlap + 1 : end - 180;
+    const overlap = text.lastIndexOf("\n", end - 130);
+    start = overlap > end - 260 ? overlap + 1 : end - 130;
   }
   return result;
 }

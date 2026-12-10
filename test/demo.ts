@@ -12,6 +12,7 @@ const directory = await mkdtemp(join(tmpdir(), "virallens-browser-"));
 process.env.DATA_DIR = directory;
 delete process.env.SECURE_COOKIES;
 const { startWeb } = await import("../server/web");
+const { closeStore } = await import("../server/store");
 const server = await startWeb(fixtureAI, 0, false, "127.0.0.1");
 if (!server.listening) await new Promise<void>(resolve => server.once("listening", resolve));
 const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -65,7 +66,7 @@ try {
 
   await ask("What is the standard hotel cap?");
   await page.getByText("The maximum for a standard hotel is USD 180 per night.").waitFor();
-  await page.getByText("How this answer was made").click();
+  await page.getByText("How this answer was made").waitFor();
   await page.getByText("Verify and check the answer").waitFor();
   await caption("See how search, generation, and quote checks produced this answer.", 3300);
   await page.getByRole("button", { name: /Atlas Travel Policy.pdf · p. 2/ }).click();
@@ -125,6 +126,7 @@ try {
   await browser.close();
   server.closeAllConnections();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  await closeStore();
   await rm(directory, { recursive: true, force: true });
   // Next's production custom server keeps internal timers around after close.
   process.exitCode ??= 0;

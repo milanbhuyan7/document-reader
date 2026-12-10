@@ -8,27 +8,14 @@ function terms(text: string) {
     .filter(word => !stop.has(word)));
 }
 
-function cosine(a: number[], b: number[]) {
-  if (a.length !== b.length) return 0;
-  let dot = 0;
-  let lengthA = 0;
-  let lengthB = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    lengthA += a[i] ** 2;
-    lengthB += b[i] ** 2;
-  }
-  return dot / (Math.sqrt(lengthA * lengthB) || 1);
-}
-
-export function retrieve(passages: SearchPassage[], vector: number[], query: string) {
+export function retrieve(passages: SearchPassage[], query: string) {
   const queryTerms = [...terms(query)];
   const vocabulary = passages.map(passage => terms(passage.name + " " + passage.text));
   const weights = queryTerms.map(term => Math.log(1 + passages.length /
     (1 + vocabulary.filter(words => words.has(term)).length)));
   const scored = passages.map((passage, index) => ({
     passage,
-    semantic: cosine(vector, passage.vector),
+    semantic: passage.similarity,
     lexical: queryTerms.reduce((score, term, i) => score + (vocabulary[index].has(term) ? weights[i] : 0), 0),
   }));
   const semantic = scored.filter(item => item.semantic > 0.18).sort((a, b) => b.semantic - a.semantic);

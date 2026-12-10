@@ -11,7 +11,7 @@ test("account isolation, paged citations, abstention, moderation, version races,
   const directory = mkdtempSync(join(tmpdir(), "virallens-test-"));
   process.env.DATA_DIR = directory;
   const { createApi } = await import("../server/api");
-  const { loadPassages } = await import("../server/store");
+  const { loadPassages, closeStore } = await import("../server/store");
   const app = express();
   let failEmbedding = false;
   let beforeAnswer: (() => Promise<void>) | undefined;
@@ -28,9 +28,10 @@ test("account isolation, paged citations, abstention, moderation, version races,
   }));
   const server = app.listen(0, "127.0.0.1");
   await new Promise<void>(resolve => server.once("listening", resolve));
-  t.after(() => {
+  t.after(async () => {
     server.closeAllConnections();
     server.close();
+    await closeStore();
     rmSync(directory, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
@@ -119,13 +120,13 @@ test("account isolation, paged citations, abstention, moderation, version races,
   assert.equal((await request(path, "DELETE", alice)).response.status, 200);
   assert.equal((await chat(question, 3)).data.status, "insufficient");
   const { userByEmail } = await import("../server/store");
-  assert.deepEqual(loadPassages(userByEmail("alice@example.com")!.id, undefined, fixtureAI.embeddingModel), []);
+  assert.deepEqual(await loadPassages((await userByEmail("alice@example.com"))!.id, undefined, fixtureAI.embeddingModel, [1, 0]), []);
   const unrelated = new FormData();
   unrelated.set("file", new Blob(["Employees may adopt a workplace plant."]), "Plant Policy.txt");
   const added = await request("/documents", "POST", alice, unrelated);
   assert.equal(added.response.status, 201);
   assert.equal((await chat(question, added.data.revision)).data.status, "insufficient");
-  assert.deepEqual(loadPassages(userByEmail("alice@example.com")!.id, document.id, fixtureAI.embeddingModel), []);
+  assert.deepEqual(await loadPassages((await userByEmail("alice@example.com"))!.id, document.id, fixtureAI.embeddingModel, [1, 0]), []);
   assert.equal((await request("/auth/logout", "POST", alice)).response.status, 204);
   assert.equal((await request("/workspace", "GET", alice)).response.status, 401);
 });

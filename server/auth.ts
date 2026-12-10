@@ -21,18 +21,18 @@ function digest(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function login(request: Request, response: Response, user: { id: string; email: string }) {
+async function login(request: Request, response: Response, user: { id: string; email: string }) {
   const previous = tokenDigest(request);
-  if (previous) deleteSession(previous);
+  if (previous) await deleteSession(previous);
   const token = randomBytes(32).toString("hex");
-  createSession(digest(token), user.id, Date.now() + sessionLength);
+  await createSession(digest(token), user.id, Date.now() + sessionLength);
   response.cookie(cookieName, token, { ...cookieOptions, maxAge: sessionLength });
   response.json({ email: user.email });
 }
 
-export function requireUser(request: Request) {
+export async function requireUser(request: Request) {
   const token = tokenDigest(request);
-  const user = token && userBySession(token);
+  const user = token && await userBySession(token);
   if (!user) throw new HttpError(401, "Sign in to continue.");
   const expected = request.get("X-Workspace-Account");
   if (expected && expected !== user.email) {
@@ -55,23 +55,23 @@ export function authRoutes(router: Router) {
     const salt = randomBytes(16).toString("hex");
     const hash = (await derive(password, salt, 64) as Buffer).toString("hex");
     const id = randomUUID();
-    if (!createUser(id, email, salt + ":" + hash)) throw new HttpError(409, "An account already uses this email.");
-    login(req, res, { id, email });
+    if (!await createUser(id, email, salt + ":" + hash)) throw new HttpError(409, "An account already uses this email.");
+    await login(req, res, { id, email });
   });
   router.post("/auth/login", limit, async (req, res) => {
     const { email, password } = credentials.parse(req.body);
-    const user = userByEmail(email);
+    const user = await userByEmail(email);
     const [salt, hash] = (user?.password ?? "00000000000000000000000000000000:" + "0".repeat(128)).split(":");
     const result = await derive(password, salt, 64) as Buffer;
     if (!timingSafeEqual(result, Buffer.from(hash, "hex")) || !user) {
       throw new HttpError(401, "Email or password is incorrect.");
     }
-    login(req, res, user);
+    await login(req, res, user);
   });
-  router.get("/auth/session", (req, res) => res.json({ email: requireUser(req).email }));
-  router.post("/auth/logout", (req, res) => {
+  router.get("/auth/session", async (req, res) => res.json({ email: (await requireUser(req)).email }));
+  router.post("/auth/logout", async (req, res) => {
     const token = tokenDigest(req);
-    if (token) deleteSession(token);
+    if (token) await deleteSession(token);
     res.clearCookie(cookieName, cookieOptions).sendStatus(204);
   });
 }

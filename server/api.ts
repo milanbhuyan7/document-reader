@@ -10,8 +10,8 @@ import { extract } from "./documents";
 import { HttpError } from "./errors";
 import { retrieve, verify } from "./retrieval";
 import {
-  countOtherPassages, deleteDocument, findDocument, listDocuments, loadPassages, revision,
-  saveDocument, transaction,
+  countOtherPassages, countSearchPassages, deleteDocument, findDocument, loadPassages, revision,
+  saveDocument, workspaceSnapshot,
 } from "./store";
 
 const maxFileSize = 20 * 1024 * 1024;
@@ -60,7 +60,7 @@ export function createApi(ai: AI) {
     };
   }
   const usage = rateLimit({
-    windowMs: 60_000, limit: 20, keyGenerator: req => requireUser(req).id,
+    windowMs: 60_000, limit: 20, keyGenerator: async req => (await requireUser(req)).id,
     standardHeaders: "draft-8", legacyHeaders: false,
     message: { error: "Too many requests. Try again in a minute." },
   });
@@ -73,53 +73,50 @@ export function createApi(ai: AI) {
   router.use(express.json({ limit: "24kb" }));
   authRoutes(router);
 
-  router.get("/workspace", (req, res) => {
-    const { id, email } = requireUser(req);
-    res.json({ email, documents: listDocuments(id), revision: revision(id), aiReady: ai.enabled });
+  router.get("/workspace", async (req, res) => {
+    const { id, email } = await requireUser(req);
+    res.json({ email, ...await workspaceSnapshot(id, ai.embeddingModel), aiReady: ai.enabled, canIndex: ai.enabled || !!ai.localIndexing, provider: ai.provider ?? "OpenAI" });
   });
 
-  router.get("/progress/:id", (req, res) => {
-    const { id: owner } = requireUser(req);
+  router.get("/progress/:id", async (req, res) => {
+    const { id: owner } = await requireUser(req);
     const operation = progress.get(owner + "/" + idSchema.parse(req.params.id));
     res.json({ stages: operation?.stages ?? [] });
   });
 
   async function upload(req: Request, documentId?: string) {
-    const { id: owner } = requireUser(req);
-    const previous = documentId ? findDocument(owner, documentId) : undefined;
+    const { id: owner } = await requireUser(req);
+    const previous = documentId ? await findDocument(owner, documentId) : undefined;
     if (documentId && !previous) throw new HttpError(404, "Document not found.");
     if (!req.file) throw new HttpError(400, "Choose one file to upload.");
     if (indexing.has(owner) || indexing.size >= 4) throw new HttpError(429, "Indexing is busy. Try again shortly.");
-    if (!ai.enabled) throw new HttpError(503, "Set OPENAI_API_KEY on the server before uploading.");
+    if (!ai.enabled && !ai.localIndexing) throw new HttpError(503, ai.configurationHint ?? "Set the provider API key on the server before uploading.");
     const id = documentId ?? randomUUID();
-    if (!previous && listDocuments(owner).length >= 30) {
-      throw new HttpError(413, "This workspace allows up to 30 documents.");
-    }
-
     indexing.add(owner);
     const flow = track(req, owner);
     try {
+      if (!previous && (await workspaceSnapshot(owner, ai.embeddingModel)).documents.length >= 30) {
+        throw new HttpError(413, "This workspace allows up to 30 documents.");
+      }
       flow.add("Read the file", "Extract selectable text and preserve PDF page numbers.");
       const { passages, ...parsed } = await extract(req.file);
-      if (countOtherPassages(owner, id) + passages.length > 2500) {
+      if (await countOtherPassages(owner, id) + passages.length > 2500) {
         throw new HttpError(413, "This workspace has reached its indexing limit. Remove a document to free space.");
       }
-      flow.add("Build the search index", `Split the text into ${passages.length} passages and send them to OpenAI for embeddings.`);
+      flow.add("Build the search index", `Split the text into ${passages.length} passages and embed them using ${ai.embeddingLabel ?? "the configured embedding model"}.`);
       const vectors = await ai.embed(passages.map(passage => passage.text));
       const document = {
         ...parsed, id, version: (previous?.version ?? 0) + 1, updatedAt: new Date().toISOString(),
       };
-      transaction(() => {
-        requireUser(req);
-        if (previous && findDocument(owner, id)?.version !== previous.version) {
-          throw new HttpError(409, "This document changed during indexing. Refresh and try again.");
-        }
-        saveDocument(owner, document, passages.map((passage, i) => ({ ...passage, vector: vectors[i] })), ai.embeddingModel);
-      });
+      await requireUser(req);
+      const currentRevision = await saveDocument(
+        owner, document, passages.map((passage, i) => ({ ...passage, vector: vectors[i] })),
+        ai.embeddingModel, previous?.version,
+      );
       flow.add("Ready to search", previous
         ? `Version ${document.version} is active. The earlier version’s passages and embeddings were removed.`
         : `${passages.length} passages are searchable in your library.`);
-      return { document, revision: revision(owner), stages: flow.stages };
+      return { document, revision: currentRevision, stages: flow.stages };
     } finally {
       flow.close();
       indexing.delete(owner);
@@ -132,26 +129,26 @@ export function createApi(ai: AI) {
   router.put("/documents/:id", usage, multipart, async (req, res) => {
     res.json(await upload(req, idSchema.parse(req.params.id)));
   });
-  router.delete("/documents/:id", usage, (req, res) => {
-    const { id } = requireUser(req);
-    if (!deleteDocument(id, idSchema.parse(req.params.id))) throw new HttpError(404, "Document not found.");
-    res.json({ revision: revision(id) });
+  router.delete("/documents/:id", usage, async (req, res) => {
+    const { id } = await requireUser(req);
+    const currentRevision = await deleteDocument(id, idSchema.parse(req.params.id));
+    if (currentRevision === undefined) throw new HttpError(404, "Document not found.");
+    res.json({ revision: currentRevision });
   });
 
   router.post("/chat", usage, async (req, res) => {
-    const { id } = requireUser(req);
+    const { id } = await requireUser(req);
     const { question, documentId, expectedRevision, history } = questionSchema.parse(req.body);
-    const snapshot = revision(id);
-    const checkRevision = () => {
-      requireUser(req);
-      if (revision(id) !== snapshot || expectedRevision !== snapshot) {
+    const snapshot = await revision(id);
+    const checkRevision = async () => {
+      await requireUser(req);
+      if (await revision(id) !== snapshot || expectedRevision !== snapshot) {
         throw new HttpError(409, "Your documents changed. Ask again against the current library.");
       }
     };
-    checkRevision();
-    if (documentId && !findDocument(id, documentId)) throw new HttpError(404, "Document not found.");
+    await checkRevision();
+    if (documentId && !await findDocument(id, documentId)) throw new HttpError(404, "Document not found.");
     if (querying.has(id) || querying.size >= 12) throw new HttpError(429, "Chat is busy. Try again shortly.");
-    const passages = loadPassages(id, documentId, ai.embeddingModel);
     const flow = track(req, id);
     const abstain = (detail: string) => {
       flow.add("Withhold the answer", detail);
@@ -162,22 +159,27 @@ export function createApi(ai: AI) {
     };
     querying.add(id);
     try {
-      if (!passages.length) return abstain("There were no indexed passages in the selected scope.");
-      flow.add("Check the question", "Run the question through OpenAI moderation.");
+      const count = await countSearchPassages(id, documentId, ai.embeddingModel);
+      await checkRevision();
+      if (!count) return abstain("There were no indexed passages in the selected scope.");
+      if (!ai.enabled) throw new HttpError(503, ai.configurationHint ?? "Set the provider API key on the server.");
+
+      flow.add("Check the question", "Run the question through the configured safety check.");
       if (await ai.flagged(question)) throw new HttpError(422, "This question was flagged by the safety check.");
-      checkRevision();
+      await checkRevision();
       const query = history.length ? question + "\nPrevious question: " + history.at(-1)?.question : question;
-      flow.add("Search for evidence", `Compare the question with ${passages.length} indexed passages in ${documentId ? "the selected document" : "your library"} using keyword and semantic search.`);
+      flow.add("Search for evidence", `Compare the question with ${count} indexed passages in ${documentId ? "the selected document" : "your library"} using keyword scoring and PostgreSQL pgvector similarity.`);
       const [vector] = await ai.embed([query]);
-      const matches = retrieve(passages, vector, query);
-      checkRevision();
+      await checkRevision();
+      const matches = retrieve(await loadPassages(id, documentId, ai.embeddingModel, vector), query);
+      await checkRevision();
       if (!matches.length) return abstain("Search returned no matching passages.");
       const matchedDocuments = new Set(matches.map(match => match.documentId)).size;
-      flow.add("Draft from sources", `Send ${matches.length} matching passages from ${matchedDocuments} document(s) to OpenAI with the question.`);
+      flow.add("Draft from sources", `Send ${matches.length} matching passages from ${matchedDocuments} document(s) to ${ai.provider ?? "the answer model"} with the question.`);
       const draft = await ai.answer(question, history, matches.map((passage, i) => ({
         source: `S${i + 1}`, document: passage.name, page: passage.page, text: passage.text,
       })));
-      checkRevision();
+      await checkRevision();
       const claims = verify(draft, matches);
       if (!claims.length) return abstain("The model did not supply an answer with verifiable quotes.");
       const citationCount = claims.reduce((count, claim) => count + claim.citations.length, 0);
@@ -185,7 +187,7 @@ export function createApi(ai: AI) {
       if (await ai.flagged(claims.map(claim => claim.text).join("\n"))) {
         throw new HttpError(422, "The generated answer was flagged by the safety check.");
       }
-      checkRevision();
+      await checkRevision();
       return res.json({ status: "answered", claims, revision: snapshot, stages: flow.stages });
     } finally {
       flow.close();
@@ -204,10 +206,10 @@ export function createApi(ai: AI) {
       return res.status(error.status).json({ error: "Invalid or oversized request body." });
     }
     if (error.code === "credit_balance_exhausted" || error.code === "insufficient_quota") {
-      return res.status(503).json({ error: "The OpenAI project is out of API credits. Add credits in OpenAI Billing, then retry." });
+      return res.status(503).json({ error: `${ai.provider ?? "The AI provider"} is out of API credits. Add credits to the configured project, then retry.` });
     }
     if (typeof error.name === "string" && /API|RateLimit|Authentication|PermissionDenied/.test(error.name)) {
-      return res.status(502).json({ error: "OpenAI could not complete the request. Check API access and billing, then try again." });
+      return res.status(502).json({ error: `${ai.provider ?? "The AI provider"} could not complete the request. Check API access and billing, then try again.` });
     }
     console.error("API failure", error.name);
     return res.status(500).json({ error: "The request could not be completed." });

@@ -179,3 +179,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .step-marker { display: grid; flex: 0 0 20px; place-items: center; height: 20px; border-radius: 50%; color: var(--green); background: var(--soft); }
 .steps strong { font-size: 12px; font-weight: 650; }
 .steps li p { margin: 1px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+
+.session-error { width: min(100% - 32px, 420px); padding: 22px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.session-error p { margin: 16px 0; color: var(--ink); }
+
+.reply { width: 100%; container-type: inline-size; }
+.rag-pipeline { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px 19px; margin-top: 12px; }
+.rag-pipeline li { position: relative; min-width: 0; padding: 10px; border: 1px solid #dce6d9; background: #f3f6ef; border-radius: 9px; }
+.rag-pipeline li[aria-current="step"] { border-color: #82a589; background: #e9f1e6; }
+.pipeline-arrow { position: absolute; top: 12px; left: -18px; color: #56755d; }
+@container (max-width: 620px) {
+  .rag-pipeline { grid-auto-flow: row; grid-auto-columns: auto; gap: 13px; }
+  .pipeline-arrow { top: -15px; left: 13px; transform: rotate(90deg); }
+}

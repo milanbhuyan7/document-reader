@@ -15,3 +15,9 @@ The runtime generation prompt and schema live in [server/ai.ts](server/ai.ts). P
 ## What the AI got wrong
 
 The first AI-written output-moderation regression used the question “moderated output.” The test assumed that prompt would reach the fixture generator. It had no overlap with the fixture passages and received an orthogonal embedding, so retrieval correctly abstained before generation. The test returned HTTP 200 instead of the expected moderation error. The fixture now asks “moderated output standard hotel.” That reliably retrieves the hotel row and yields a verifiably cited claim whose text the moderation fixture flags. The test now exercises the output check, separately from input moderation and retrieval abstention.
+
+## Grok and PostgreSQL iteration
+
+> Show the actual stages of retrieval, generation, and citation verification. Run PostgreSQL and pgvector directly in the workspace without Docker. Use a local model for embeddings and send only retrieved context to Grok for answers. Preserve user scoping, version checks, and the delete-and-reupload guarantee.
+
+The Grok adapter uses the structured answer schema from the original implementation. In Grok mode, pgvector computes cosine similarity for normalized MiniLM embeddings. The progress diagram shows stages recorded by the backend, without exposing model reasoning or internal prompts.
