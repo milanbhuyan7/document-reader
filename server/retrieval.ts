@@ -81,9 +81,10 @@ export function verify(draft: DraftAnswer | null, matches: SearchPassage[], allo
   if (draft.status === "insufficient") {
     return failed("The model reported that the supplied passages did not support an answer.");
   }
-  if (!draft.claims.length || draft.claims.length > 8) {
+  if (!draft.claims.length) {
     return failed("The model returned an invalid number of claims.");
   }
+  draft = { ...draft, claims: draft.claims.slice(0, 8) };
   const indexed = new Map(matches.map((passage, i) => [`S${i + 1}`, passage]));
   const claims = [];
   let omitted = 0;

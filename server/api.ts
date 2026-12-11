@@ -28,17 +28,18 @@ const questionSchema = z.object({
 
 function checkOrigin(request: Request) {
   const site = request.get("Sec-Fetch-Site");
-  if (site && site !== "same-origin" && site !== "none") {
+  const origin = request.get("Origin");
+  if (origin) {
+    try {
+      if (origin === process.env.APP_ORIGIN || new URL(origin).host === request.get("Host")) return;
+    } catch {
+      throw new HttpError(403, "Invalid request origin.");
+    }
     throw new HttpError(403, "Cross-origin requests are blocked.");
   }
-  const origin = request.get("Origin");
-  if (!origin) return;
-  try {
-    if (origin === process.env.APP_ORIGIN || new URL(origin).host === request.get("Host")) return;
-  } catch {
-    throw new HttpError(403, "Invalid request origin.");
+  if (site && !["same-origin", "same-site", "none"].includes(site)) {
+    throw new HttpError(403, "Cross-origin requests are blocked.");
   }
-  throw new HttpError(403, "Cross-origin requests are blocked.");
 }
 
 export function createApi(ai: AI) {
@@ -65,12 +66,26 @@ export function createApi(ai: AI) {
     message: { error: "Too many requests. Try again in a minute." },
   });
 
+  router.use(express.json({ limit: "24kb" }));
   router.use((req, res, next) => {
     res.set("Cache-Control", "no-store");
+    const origin = req.get("Origin");
+    if (origin && origin === process.env.APP_ORIGIN) {
+      res.set({
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Credentials": "true",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": "Accept, Content-Type, X-Workspace-Account, X-Operation-ID",
+        "Vary": "Origin",
+      });
+    }
+    if (req.method === "OPTIONS") {
+      if (!origin || origin !== process.env.APP_ORIGIN) return next(new HttpError(403, "Cross-origin requests are blocked."));
+      return res.sendStatus(204);
+    }
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) checkOrigin(req);
     next();
   });
-  router.use(express.json({ limit: "24kb" }));
   authRoutes(router);
 
   router.get("/workspace", async (req, res) => {

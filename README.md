@@ -22,7 +22,17 @@ With the example configuration, the app runs the quantized MiniLM embedding mode
 
 For development, use `ONNXRUNTIME_NODE_INSTALL=skip npm ci` and `npm run dev`. Sarvam defaults to `sarvam-105b-conversations`; override it with `SARVAM_CHAT_MODEL`. For Grok, set `AI_PROVIDER=grok` and `XAI_API_KEY`; that mode defaults to `grok-4.3`. Sarvam and Grok share the same MiniLM index. To use the original OpenAI pipeline instead, set `AI_PROVIDER=openai` and `OPENAI_API_KEY`. That mode uses `text-embedding-3-small`, `gpt-4.1-mini`, and `omni-moderation-latest` by default. Replace documents marked **Reindex needed** after changing embedding models. `DATA_DIR` defaults to `./data`. An existing SQLite workspace imports once into PostgreSQL, including account and document records. The original SQLite file remains as a migration backup and is outside document deletion in the new database.
 
-For an HTTPS deployment, mount a persistent private data directory, set `SECURE_COOKIES=1` and `APP_ORIGIN` to the exact public origin, and use a reverse proxy with upload and request limits. Run one app instance and set `TRUST_PROXY_HOPS` only to match a trusted proxy topology. The preview is for the workspace owner. Reviewers can run their own copy.
+For an HTTPS deployment, mount a persistent private data directory if you use the local PGlite fallback. Set `SECURE_COOKIES=1`, `APP_ORIGIN` to the exact UI origin, and use a reverse proxy with upload and request limits. Run one API instance if using local PGlite and set `TRUST_PROXY_HOPS` only to match a trusted proxy topology.
+
+### Split deployment: Vercel UI and separate API
+
+The Next.js UI can run on Vercel while the Express API runs on a regular Node.js host. Deploy the repository root as a Next.js project on Vercel and set `NEXT_PUBLIC_API_URL` to the API origin (for example `https://api.example.com`, with no trailing slash). The value is read at build time. On the API host, use Node.js 24, install dependencies, and start the API with `npm run start:api`. The existing `npm run dev` command still starts the combined local UI and API.
+
+For durable data, set `DATABASE_URL` on the API host to a hosted PostgreSQL connection with the pgvector extension enabled. The app creates its tables and tries to enable `vector` on startup. Without `DATABASE_URL`, it continues to use local PGlite, which needs persistent disk and one API instance. Set `AI_PROVIDER` and its matching key on the API host only; do not add provider secrets to Vercel.
+
+Set `APP_ORIGIN` on the API to the exact UI origin and `SECURE_COOKIES=1`. Use sibling custom domains such as `app.example.com` and `api.example.com`: the API’s HTTP-only session cookie stays host-only, while the browser can send it on credentialed same-site requests. The API responds to CORS preflights only for the configured UI origin. Using unrelated default hosting domains can cause browsers to block the session cookie as third-party.
+
+The backend still receives files through Express and enforces the app’s 20 MB limit. Pick an API host whose request-size and memory limits support that. Uploaded originals are processed in memory; only metadata, extracted passages, and vectors are stored. The Vercel project contains the UI only and does not provide the API or database.
 
 ## How it works
 

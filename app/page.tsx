@@ -26,7 +26,10 @@ class RequestError extends Error {
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const headers = new Headers(options?.headers);
   headers.set("Accept", "application/json");
-  const response = await fetch("/api" + path, { cache: "no-store", ...options, headers });
+  const base = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "";
+  const response = await fetch(base + "/api" + path, {
+    cache: "no-store", credentials: base ? "include" : "same-origin", ...options, headers,
+  });
   if (response.status === 204) return undefined as T;
   const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
   if (type !== "application/json" && !type?.endsWith("+json")) {
