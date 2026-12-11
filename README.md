@@ -2,6 +2,14 @@
 
 ViralLens is a private document workspace. Upload a file, ask a question in ordinary language, and open the exact excerpts behind the answer. Chat can search the whole library or one selected document. Upload and answer workflow nodes open an inspector. It shows indexed pages, similarity and matched keywords for retrieved passages, and citation validation. The document’s Index button opens its persisted page counts and excerpts.
 
+## Demo
+
+<video src="https://raw.githubusercontent.com/milanbhuyan7/document-reader/main/virallens-official-demo.mp4" controls muted playsinline width="720"></video>
+
+<video src="https://raw.githubusercontent.com/milanbhuyan7/document-reader/main/ViralLens_Demo_Indian_Male_Voiceover.mp4" controls muted playsinline width="720"></video>
+
+If the players do not load, open the files directly: [official demo](virallens-official-demo.mp4) · [demo with voiceover](ViralLens_Demo_Indian_Male_Voiceover.mp4)
+
 ## Run it
 
 Install Node.js 24 or newer with npm. For Sarvam chat, create a Sarvam API key with credits. From the repository root, run:
